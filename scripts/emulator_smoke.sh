@@ -42,15 +42,50 @@ adb logcat -c
 adb shell am instrument -w "$PKG.test/androidx.test.runner.AndroidJUnitRunner" | tee "$OUT/instrument.txt"
 grep -q "^OK (" "$OUT/instrument.txt"
 
+# Wait until the requested screen has really been drawn. A fixed sleep once
+# saved the previous screen (Files) as screen 10 on a fresh emulator, because
+# the Models page was still being built. Take frames until the picture differs
+# from the previous screen and two frames in a row are identical (settled).
+# Prints the hash of the saved picture; returns 1 when no new screen appeared.
+settled_screen() {
+  local out="$1" prev_screen="$2" prev="" cur="" n=0 tmp="$OUT/.frame.png"
+  while [ "$n" -lt 24 ]; do
+    adb exec-out screencap -p > "$tmp"
+    cur="$(md5sum "$tmp" | cut -d' ' -f1)"
+    if [ -n "$prev" ] && [ "$cur" != "$prev_screen" ] && [ "$cur" = "$prev" ]; then
+      mv "$tmp" "$out"
+      echo "$cur"
+      return 0
+    fi
+    prev="$cur"
+    n=$((n + 1))
+    sleep 0.5
+  done
+  mv "$tmp" "$out" 2>/dev/null || true
+  echo "$cur"
+  return 1
+}
+
 for theme in no yes; do
-  adb shell cmd uimode night "$theme"
+  adb shell cmd uimode night "$theme" > /dev/null
+  prev=""
   for screen in 0 1 2 3 4 5 6 7 8 9 10 11 12; do
     adb shell am start -W -n "$PKG/$MAIN" --ei screen "$screen" > /dev/null
-    sleep 1
-    adb exec-out screencap -p > "$OUT/night-$theme-$screen.png"
+    if ! shot="$(settled_screen "$OUT/night-$theme-$screen.png" "$prev")"; then
+      # One retry: a cold first draw can outlast the wait on a fresh emulator.
+      echo "screen $screen ($theme) did not draw in time, retrying" >&2
+      adb shell am start -W -n "$PKG/$MAIN" --ei screen "$screen" > /dev/null
+      shot="$(settled_screen "$OUT/night-$theme-$screen.png" "$prev")" || true
+    fi
+    prev="$shot"
   done
   # Every screen must really open: 13 different pictures.
-  test "$(md5sum "$OUT"/night-"$theme"-*.png | cut -d' ' -f1 | sort -u | wc -l)" -eq 13
+  unique="$(md5sum "$OUT"/night-"$theme"-*.png | cut -d' ' -f1 | sort -u | wc -l)"
+  if [ "$unique" -ne 13 ]; then
+    echo "theme $theme: expected 13 different screens, got $unique" >&2
+    md5sum "$OUT"/night-"$theme"-*.png | sort >&2
+    exit 1
+  fi
 done
 
 # start_server is accepted by debug builds only.
