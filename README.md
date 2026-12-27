@@ -4,7 +4,7 @@ AI tools that run in your phone: turn speech into text, read text from pictures,
 create and enlarge images, read text aloud and chat with a model. After you
 download a model, the tools work without the internet.
 
-Version **0.9.3** · [Download](https://github.com/DracieVajko/lenswright-android/releases/latest) ·
+Version **0.9.4** · [Download](https://github.com/DracieVajko/lenswright-android/releases/latest) ·
 [What changed](CHANGELOG.md) · [Lenswright for PC](https://github.com/DracieVajko/lenswright-pc)
 
 <p>
