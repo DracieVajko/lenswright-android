@@ -20,6 +20,10 @@
 
 ### Fixed
 
+- Creating and editing pictures no longer fills the memory of the phone. The large
+  model needed about 8 GB and Android closed the app; it now needs less than 2 GB.
+- The screen stays on while a job you started runs, because some phones (vivo)
+  freeze the app when it is off. Work paused that way continues after waking.
 - Settings were not read after the phone restarted.
 - Opening Models froze the app for a moment.
 - Tapping a notification restarted the open app and lost unsaved text.

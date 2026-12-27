@@ -2134,7 +2134,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     } else {
                     switchTo("image", modelId)
                     if (!LcmOnnxEngine.isReady()) {
-                        requireMemory(1400, "the LCM image engine")
+                        requireMemory(LcmOnnxEngine.MEMORY_MB, "the LCM image engine")
                         requireThermal(ctx)
                         manager.setLoading(modelId, true)
                         try {
@@ -2272,7 +2272,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 val out = withContext(heavyDispatcher) {
                     switchTo("image", modelId)
                     if (!LcmOnnxEngine.isReady()) {
-                        requireMemory(1400, "the LCM image engine")
+                        requireMemory(LcmOnnxEngine.MEMORY_MB, "the LCM image engine")
                         manager.setLoading(modelId, true)
                         try { LcmOnnxEngine.init(ctx, downloader.modelDir(modelId)) }
                         finally { manager.setLoading(modelId, false) }
@@ -2342,7 +2342,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 val out = withContext(heavyDispatcher) {
                     switchTo("image", modelId)
                     if (!LcmOnnxEngine.isReady()) {
-                        requireMemory(1400, "the LCM image engine")
+                        requireMemory(LcmOnnxEngine.MEMORY_MB, "the LCM image engine")
                         manager.setLoading(modelId, true)
                         try { LcmOnnxEngine.init(ctx, downloader.modelDir(modelId)) }
                         finally { manager.setLoading(modelId, false) }
@@ -2423,7 +2423,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 val out = withContext(heavyDispatcher) {
                     switchTo("image", modelId)
                     if (!LcmOnnxEngine.isReady()) {
-                        requireMemory(1400, "the LCM image engine")
+                        requireMemory(LcmOnnxEngine.MEMORY_MB, "the LCM image engine")
                         manager.setLoading(modelId, true)
                         try { LcmOnnxEngine.init(ctx, downloader.modelDir(modelId)) }
                         finally { manager.setLoading(modelId, false) }

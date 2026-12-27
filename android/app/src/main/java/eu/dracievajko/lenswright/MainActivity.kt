@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -388,6 +389,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun busy(change: Int) {
         busyJobs += change
+        // Some brands freeze the app with the screen off, whatever it holds (vivo V2415).
+        if (busyJobs > 0) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         findViewById<View>(R.id.busyBar)?.visibility = if (busyJobs > 0) View.VISIBLE else View.INVISIBLE
     }
 

@@ -40,6 +40,8 @@ object LcmOnnxEngine {
 
     private const val VAE_SCALE = 0.18215f
     private const val DEFAULT_SIZE = 512
+    /** Measured on a vivo V2415 at 512 px: 1.7 GB besides the weights, which stay in their file. */
+    const val MEMORY_MB = 1800L
     private const val DEFAULT_STEPS = 4
     private const val ORIGINAL_STEPS = 50
     private const val NUM_TRAIN_TIMESTEPS = 1000
@@ -51,9 +53,11 @@ object LcmOnnxEngine {
 
     private var env: OrtEnvironment? = null
     private var unet: OrtSession? = null
-    private var textEncoder: OrtSession? = null
-    private var vae: OrtSession? = null
-    private var vaeEncoder: OrtSession? = null
+    /** Opened only while each is needed: together with the UNet they do not fit in a phone. */
+    private var textEncoder: File? = null
+    private var vae: File? = null
+    private var vaeEncoder: File? = null
+    private var threads = 1
     private var vocab: Map<String, Int> = emptyMap()
     private var merges: List<Pair<String, String>> = emptyList()
     private var mergeRank: Map<Pair<String, String>, Int> = emptyMap()
@@ -61,8 +65,6 @@ object LcmOnnxEngine {
     private var finalAlphaCumprod: Float = 1.0f
     private var modelDir: File? = null
     private var isReady = false
-    /** VAE decoder output layout: true = NCHW (planar), false = NHWC (interleaved). */
-    private var vaeOutputNchw = true
     @Volatile var lastError: String = ""
 
     /** Chipset family detected at runtime. */
@@ -83,41 +85,29 @@ object LcmOnnxEngine {
             detectedChipset = detectChipset()
             Log.i(TAG, "detected chipset: $detectedChipset (ABI=${Build.SUPPORTED_ABIS.joinToString(",")})")
 
-            val threads = HardwareProfile.optimalThreads(ctx)
-            fun baseOptions(): OrtSession.SessionOptions =
-                OrtSession.SessionOptions().apply {
-                    try { setIntraOpNumThreads(threads) } catch (_: Exception) { /* cleanup */ }
-                    // One heavy run at a time: inter-op parallelism only adds
-                    // scheduling overhead and memory.
-                    try { setInterOpNumThreads(PerformancePolicy.interOpThreads()) } catch (_: Exception) { /* cleanup */ }
-                    try {
-                        setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
-                    } catch (_: Exception) { /* cleanup */ }
-                    try { setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT) } catch (_: Exception) { /* cleanup */ }
-                }
-
+            threads = HardwareProfile.optimalThreads(ctx)
             fun acceleratedOptions(): OrtSession.SessionOptions {
-                val opts = baseOptions()
+                val opts = cpuOptions(largeWeights = true)
                 val accel = AppConfig.acceleration.lowercase()
                 var providerOk = false
-                if (accel == "cpu") {
-                    Log.i(TAG, "acceleration=cpu, using default CPU EP")
+                // NNAPI and XNNPACK each copy the weights (8 GB in total on a vivo V2415,
+                // which Android then killed), so they are used only when asked for.
+                if (accel != "gpu") {
+                    Log.i(TAG, "acceleration=$accel, using default CPU EP")
                     return opts
                 }
 
                 // --- NNAPI first: works on ALL devices (MediaTek, Snapdragon, Exynos, etc.) ---
-                if (accel == "gpu" || accel == "auto") {
-                    try {
-                        opts.addNnapi()
-                        providerOk = true
-                        Log.i(TAG, "NNAPI EP enabled (cross-platform)")
-                    } catch (e: Exception) {
-                        Log.w(TAG, "NNAPI unavailable: ${e.message}")
-                    }
+                try {
+                    opts.addNnapi()
+                    providerOk = true
+                    Log.i(TAG, "NNAPI EP enabled (cross-platform)")
+                } catch (e: Exception) {
+                    Log.w(TAG, "NNAPI unavailable: ${e.message}")
                 }
 
                 // --- QNN only on Snapdragon ---
-                if (!providerOk && accel == "gpu" && detectedChipset == Chipset.SNAPDRAGON) {
+                if (!providerOk && detectedChipset == Chipset.SNAPDRAGON) {
                     try {
                         val qnnOpts = java.util.HashMap<String, String>()
                         qnnOpts["qnn.backend_type"] = "htp"
@@ -148,58 +138,36 @@ object LcmOnnxEngine {
                 return opts
             }
 
-            fun cpuOptions(): OrtSession.SessionOptions {
-                val opts = baseOptions()
-                try { opts.addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) } catch (_: Exception) { /* plain CPU */ }
-                return opts
-            }
-
             // Prefer the QDQ-converted graph: ORT Android does not implement
             // ConvInteger, which the raw INT8 export contains.
             val qdq = dir.resolve("unet/model_qdq_inline.onnx")
             val unetPath = if (qdq.isFile) qdq else dir.resolve("unet/model.onnx")
-            fun openSessions(opts: OrtSession.SessionOptions) {
-                unet = env!!.createSession(unetPath.absolutePath, opts)
-                try {
-                    textEncoder = env!!.createSession(
-                        dir.resolve("text_encoder/model.onnx").absolutePath, opts)
-                    vae = env!!.createSession(
-                        dir.resolve("vae_decoder/model.onnx").absolutePath, opts)
-                } catch (e: Exception) {
-                    closeSessionsQuietly()
-                    throw e
-                }
-            }
+            fun part(name: String) = dir.resolve("$name/model.onnx").takeIf { it.isFile }
+            textEncoder = part("text_encoder")
+            vae = part("vae_decoder")
+            vaeEncoder = part("vae_encoder")
+            if (textEncoder == null || vae == null) throw java.io.FileNotFoundException("model files are missing")
 
             // A provider can be advertised but reject the graph (NNAPI does
-            // this for QDQ models). Fall back to CPU/XNNPACK instead of failing
+            // this for QDQ models). Fall back to the CPU instead of failing
             // the whole engine.
-            var opts = acceleratedOptions()
             try {
-                openSessions(opts)
+                unet = env!!.createSession(unetPath.absolutePath, acceleratedOptions())
             } catch (e: Exception) {
-                Log.w(TAG, "accelerated providers failed (${e.message}); retrying CPU/XNNPACK")
-                closeSessionsQuietly()
-                opts = cpuOptions()
-                openSessions(opts)
+                Log.w(TAG, "accelerated providers failed (${e.message}); retrying CPU")
+                unet = env!!.createSession(unetPath.absolutePath, cpuOptions(largeWeights = true))
             }
-
-            // Detect VAE output layout by running a dummy inference
-            vaeOutputNchw = detectVaeLayout(vae!!, env!!, size = DEFAULT_SIZE)
-            Log.i(TAG, "VAE output layout: ${if (vaeOutputNchw) "NCHW (planar)" else "NHWC (interleaved)"}")
-
-            val enc = dir.resolve("vae_encoder/model.onnx")
-            vaeEncoder = if (enc.isFile) env!!.createSession(enc.absolutePath, opts) else null
 
             loadTokenizer(dir.resolve("tokenizer"))
             buildSchedulerTables()
 
             isReady = true
-            Log.i(TAG, "LCM ONNX ready (threads=${HardwareProfile.optimalThreads(ctx)}, chipset=$detectedChipset, vaeEncoder=${vaeEncoder != null}, vaeLayout=${if (vaeOutputNchw) "NCHW" else "NHWC"})")
+            Log.i(TAG, "LCM ONNX ready (threads=$threads, chipset=$detectedChipset, vaeEncoder=${vaeEncoder != null})")
             true
         } catch (e: Exception) {
             lastError = "init: " + (e.message ?: e.javaClass.simpleName)
             Log.e(TAG, "init failed: ${e.message}", e)
+            closeSessionsQuietly()
             isReady = false
             false
         }
@@ -230,43 +198,25 @@ object LcmOnnxEngine {
         }
     }
 
-    /**
-     * Detect VAE decoder output layout by running a dummy inference.
-     * ONNX models may output NCHW [1,3,H,W] (planar) or NHWC [1,H,W,3] (interleaved).
-     */
-    private fun detectVaeLayout(vae: OrtSession, env: OrtEnvironment, size: Int): Boolean {
-        val h = size / 8
-        val w = size / 8
-        val dummy = FloatArray(4 * h * w) { 0f }
-        val shape = longArrayOf(1, 4, h.toLong(), w.toLong())
-        val tensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(dummy), shape)
-        val names = vae.inputNames.toList()
-        val name = names.firstOrNull { it.contains("latent") } ?: names[0]
-        try {
-            val out = vae.run(mapOf(name to tensor))
-            val result = out[0] as OnnxTensor
-            val dims = result.getInfo().shape
-            result.close()
-            tensor.close()
-            out.close()
-
-            // dims = [1, 3, H, W] -> NCHW (planar)
-            // dims = [1, H, W, 3] -> NHWC (interleaved)
-            if (dims.size == 4) {
-                if (dims[1] == 3L && dims[3] != 3L) {
-                    return true // NCHW: channel dim is index 1
-                } else if (dims[3] == 3L && dims[1] != 3L) {
-                    return false // NHWC: channel dim is last
-                }
-            }
-            // Default to NCHW if unsure
-            Log.w(TAG, "VAE output shape ambiguous: ${dims.joinToString(",")}, defaulting to NCHW")
-            return true
-        } catch (e: Exception) {
-            Log.w(TAG, "VAE layout detection failed: ${e.message}, defaulting to NCHW")
-            return true
+    /** One heavy run at a time: inter-op parallelism only adds scheduling overhead and memory. */
+    private fun cpuOptions(largeWeights: Boolean = false) = OrtSession.SessionOptions().apply {
+        setIntraOpNumThreads(threads)
+        setInterOpNumThreads(PerformancePolicy.interOpThreads())
+        setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+        // Read the weights straight from the file, which Android can drop and
+        // read again, instead of packing a second copy of them into memory.
+        if (largeWeights) {
+            addConfigEntry("session.disable_prepacking", "1")
+            // The arena keeps every peak and grows by doubling.
+            setCPUArenaAllocator(false)
+            setMemoryPatternOptimization(false)
         }
     }
+
+    /** Open a smaller part of the model, use it and give its memory back. */
+    private inline fun <T> withPart(file: File, env: OrtEnvironment, use: (OrtSession) -> T): T =
+        env.createSession(file.absolutePath, cpuOptions()).use(use)
 
     fun isReady(): Boolean = isReady && unet != null && textEncoder != null && vae != null
 
@@ -279,9 +229,6 @@ object LcmOnnxEngine {
     /** Close ONNX sessions but keep the environment for a provider retry. */
     private fun closeSessionsQuietly() {
         try { unet?.close() } catch (_: Exception) { /* cleanup */ }
-        try { textEncoder?.close() } catch (_: Exception) { /* cleanup */ }
-        try { vae?.close() } catch (_: Exception) { /* cleanup */ }
-        try { vaeEncoder?.close() } catch (_: Exception) { /* cleanup */ }
         unet = null; textEncoder = null; vae = null; vaeEncoder = null
     }
 
@@ -318,15 +265,16 @@ object LcmOnnxEngine {
         val vae = this.vae!!
         return try {
             val t0 = System.currentTimeMillis()
-            val pos = encodePrompt(prompt, te, env)
-            val neg = if (negativePrompt.isNotBlank() && guidance > 1.0f)
-                encodePrompt(negativePrompt, te, env) else null
+            val (pos, neg) = withPart(te, env) { session ->
+                encodePrompt(prompt, session, env) to
+                    if (negativePrompt.isNotBlank() && guidance > 1.0f) encodePrompt(negativePrompt, session, env) else null
+            }
             val h = size / 8
             val w = size / 8
             val rng = Random(seed)
             var latents = FloatArray(4 * h * w) { rng.nextGaussian().toFloat() }
             latents = denoise(latents, pos, neg, guidance, steps, size, 0)
-            val bmp = decodeLatents(latents, vae, env, size)
+            val bmp = withPart(vae, env) { decodeLatents(latents, it, env, size) }
             Log.i(TAG, "generate total ${System.currentTimeMillis() - t0}ms (g=$guidance, chipset=$detectedChipset)")
             bmp
         } catch (e: Exception) {
@@ -356,10 +304,11 @@ object LcmOnnxEngine {
         }
         return try {
             val t0 = System.currentTimeMillis()
-            val pos = encodePrompt(prompt, te, env)
-            val neg = if (negativePrompt.isNotBlank() && guidance > 1.0f)
-                encodePrompt(negativePrompt, te, env) else null
-            var latents = encodeLatents(source, enc, env, size)
+            val (pos, neg) = withPart(te, env) { session ->
+                encodePrompt(prompt, session, env) to
+                    if (negativePrompt.isNotBlank() && guidance > 1.0f) encodePrompt(negativePrompt, session, env) else null
+            }
+            var latents = withPart(enc, env) { encodeLatents(source, it, env, size) }
             val ts = computeTimesteps(steps)
             val start = ((1.0f - strength.coerceIn(0.05f, 1.0f)) * steps).toInt().coerceIn(0, steps - 1)
             val a0 = alphasCumprod[ts[start]]
@@ -369,7 +318,7 @@ object LcmOnnxEngine {
                 latents[i] = sqrt(a0) * latents[i] + sqrt(1f - a0) * noise[i]
             }
             latents = denoise(latents, pos, neg, guidance, steps, size, start)
-            val bmp = decodeLatents(latents, vae, env, size)
+            val bmp = withPart(vae, env) { decodeLatents(latents, it, env, size) }
             Log.i(TAG, "img2img total ${System.currentTimeMillis() - t0}ms (strength=$strength)")
             bmp
         } catch (e: Exception) {
@@ -422,10 +371,11 @@ object LcmOnnxEngine {
         }
         return try {
             val t0 = System.currentTimeMillis()
-            val pos = encodePrompt(prompt, te, env)
-            val neg = if (negativePrompt.isNotBlank() && guidance > 1.0f)
-                encodePrompt(negativePrompt, te, env) else null
-            var latents = encodeLatents(source, enc, env, size)
+            val (pos, neg) = withPart(te, env) { session ->
+                encodePrompt(prompt, session, env) to
+                    if (negativePrompt.isNotBlank() && guidance > 1.0f) encodePrompt(negativePrompt, session, env) else null
+            }
+            var latents = withPart(enc, env) { encodeLatents(source, it, env, size) }
             val maskLat = maskToLatent(mask, size)
             val ts = computeTimesteps(steps)
             val start = ((1.0f - strength.coerceIn(0.05f, 1.0f)) * steps).toInt().coerceIn(0, steps - 1)
@@ -437,7 +387,7 @@ object LcmOnnxEngine {
             }
             val original = latents.copyOf()
             latents = denoise(latents, pos, neg, guidance, steps, size, start, maskLat, original)
-            val out = decodeLatents(latents, vae, env, size)
+            val out = withPart(vae, env) { decodeLatents(latents, it, env, size) }
                 ?: return null
             val scaled = Bitmap.createScaledBitmap(out, source.width, source.height, true)
             val maskScaled = Bitmap.createScaledBitmap(mask, source.width, source.height, true)
@@ -786,6 +736,8 @@ object LcmOnnxEngine {
         val name = names.firstOrNull { it.contains("latent") } ?: names[0]
         val out = vae.run(mapOf(name to tensor))
         val result = out[0] as OnnxTensor
+        // NCHW [1,3,H,W] is planar, NHWC [1,H,W,3] is interleaved.
+        val planar = result.info.shape.let { it.size != 4 || it[3] != 3L || it[1] == 3L }
         val buf = result.floatBuffer
         val arr = FloatArray(buf.remaining())
         buf.get(arr)
@@ -795,7 +747,7 @@ object LcmOnnxEngine {
         val outW = size
         val pixels = IntArray(outH * outW)
 
-        if (vaeOutputNchw) {
+        if (planar) {
             // NCHW: arr[channel * H * W + y * W + x]
             for (y in 0 until outH) {
                 for (x in 0 until outW) {
