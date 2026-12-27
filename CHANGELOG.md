@@ -22,8 +22,9 @@
 
 - Creating and editing pictures no longer fills the memory of the phone. The large
   model needed about 8 GB and Android closed the app; it now needs less than 2 GB.
-- The screen stays on while a job you started runs, because some phones (vivo)
-  freeze the app when it is off. Work paused that way continues after waking.
+- Long work stopped when the screen went off. The app now keeps the phone awake and
+  the screen on while a job you started runs. Some phones (vivo) still pause it
+  when you turn the screen off yourself; it continues after waking.
 - Settings were not read after the phone restarted.
 - Opening Models froze the app for a moment.
 - Tapping a notification restarted the open app and lost unsaved text.
@@ -35,8 +36,6 @@
 - An interrupted model download no longer damages the file when it continues; a
   damaged archive fails the install instead of counting as ready.
 - A cancelled model import no longer turns the next chat attachment into a model.
-- Long work stopped while the screen was off on some phones. The app now keeps
-  the phone awake while it works, and only then.
 - Four texts stayed in the previous language after the language was changed.
 - Parallel text recognition requests no longer close each other's engine.
 
