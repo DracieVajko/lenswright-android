@@ -144,6 +144,11 @@ class ModelDownloader(private val ctx: Context) {
     fun enqueue(asset: ModelAsset) {
         if (asset.files.isEmpty()) throw IOException("model ${asset.id} has no download source")
         if (isDownloading(asset.id)) return
+        // Asking for an installed model again must not fetch all of it a second time.
+        if (isReady(asset.id)) {
+            states[asset.id] = InstallProgress(asset.id, state = InstallState.DONE)
+            return
+        }
         states[asset.id] = InstallProgress(asset.id, state = InstallState.QUEUED)
         jobs[asset.id] = scope.launch { KeepAwake.during { runDownload(asset) } }
     }
@@ -179,13 +184,7 @@ class ModelDownloader(private val ctx: Context) {
                     engine = o.optString("engine", "custom"),
                     note = o.optString("note", "Custom model"),
                     custom = true,
-                    files = listOf(
-                        ModelFile(
-                            path = o.getString("file"),
-                            url = o.getString("url"),
-                            sizeMb = o.optLong("sizeMb", 0),
-                        ),
-                    ),
+                    files = storedFiles(o),
                 )
             }
         } catch (e: Exception) {
@@ -218,65 +217,55 @@ class ModelDownloader(private val ctx: Context) {
         if (!man.isFile) null else OrphanAssets.fromManifest(id, man.readText())
     }
 
-    /**
-* Register a custom model from any direct URL (GGUF/ONNX/bin/safetensors)
-* and start downloading it into `models/<name>/` immediately.
-     */
+    /** Entries of older versions had one file in `file`, `url` and `sizeMb`. */
+    private fun storedFiles(o: JSONObject): List<ModelFile> {
+        val list = o.optJSONArray("files")
+            ?: return listOf(ModelFile(o.getString("file"), o.getString("url"), o.optLong("sizeMb", 0)))
+        return (0 until list.length()).map { list.getJSONObject(it) }.map {
+            ModelFile(it.getString("path"), it.getString("url"), it.optLong("sizeMb", 0), it.optString("sha256"))
+        }
+    }
+
+    private fun remember(asset: ModelAsset) {
+        val arr = try { JSONArray(prefs.getString(KEY_CUSTOM, "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
+        val files = JSONArray()
+        asset.files.forEach {
+            files.put(JSONObject().put("path", it.path).put("url", it.url).put("sizeMb", it.sizeMb).put("sha256", it.sha256))
+        }
+        arr.put(JSONObject().put("id", asset.id).put("kind", asset.kind).put("label", asset.label)
+            .put("engine", asset.engine).put("note", asset.note).put("files", files))
+        prefs.edit().putString(KEY_CUSTOM, arr.toString()).apply()
+    }
+
+    /** Register a model from a direct link and start downloading it into `models/<name>/`. */
     fun addCustom(name: String, kind: String, url: String, label: String = ""): ModelAsset {
+        val fileName = safeFileName(url.substringAfterLast('/').substringBefore('?'), "${sanitizeName(name)}.bin")
+        return addCustom(name, kind, listOf(ModelFile(fileName, url, 0)), label)
+    }
+
+    /** The same for a model of several files, e.g. weights and their picture projector. */
+    fun addCustom(name: String, kind: String, files: List<ModelFile>, label: String = ""): ModelAsset {
         val clean = sanitizeName(name)
         require(clean.isNotBlank()) { "invalid model name" }
-        require(ResumableDownload.isAllowedSource(url)) { "url must be https (http is allowed for a LAN address only)" }
+        require(files.isNotEmpty()) { "no files" }
+        require(files.all { ResumableDownload.isAllowedSource(it.url) }) { "url must be https (http is allowed for a LAN address only)" }
         if (findAsset(clean) != null) throw IOException("model '$clean' already exists")
-
-        val fileName = safeFileName(
-            url.substringAfterLast('/').substringBefore('?'), "$clean.bin")
         val asset = ModelAsset(
             id = clean,
             kind = kind.ifBlank { "custom" },
             label = label.ifBlank { clean },
-            engine = "custom",
-            note = "Custom model from $url",
+            engine = LocalImportPlan.engineFor(kind, files.first().path),
+            note = "Custom model from ${files.first().url}",
             custom = true,
-            files = listOf(ModelFile(path = fileName, url = url, sizeMb = 0)),
+            files = files.map { it.copy(path = safeFileName(it.path, "model.bin")) },
         )
-        val arr = try { JSONArray(prefs.getString(KEY_CUSTOM, "[]") ?: "[]") } catch (_: Exception) { JSONArray() }
-        arr.put(
-            JSONObject()
-                .put("id", asset.id)
-                .put("kind", asset.kind)
-                .put("label", asset.label)
-                .put("url", url)
-                .put("file", fileName)
-                .put("sizeMb", 0)
-        )
-        prefs.edit().putString(KEY_CUSTOM, arr.toString()).apply()
+        require(asset.files.map { it.path }.toSet().size == files.size) { "two files have the same name" }
+        remember(asset)
         enqueue(asset)
         return asset
     }
 
-    /**
-     * Import a model file that already exists on the phone. The bytes go into
-     * `models/<id>/`, a normal `.READY` manifest is written, and the model is
-     * registered as a custom local asset so every picker can use it.
-     */
-    fun importLocal(
-        name: String,
-        kind: String,
-        engine: String,
-        fileName: String,
-        bytes: ByteArray,
-    ): ModelAsset {
-        require(bytes.isNotEmpty()) { "empty file" }
-        return importLocalStream(
-            name, kind, engine, fileName,
-            java.io.ByteArrayInputStream(bytes), bytes.size.toLong(),
-        )
-    }
-
-    /**
-     * Streaming import for multi-GB checkpoints. Reads the SAF stream straight
-     * into `models/<id>/` so a 2–7 GB GGUF never becomes a ByteArray.
-     */
+    /** Import one file that already is on the phone. See [importLocalFiles]. */
     fun importLocalStream(
         name: String,
         kind: String,
@@ -284,68 +273,59 @@ class ModelDownloader(private val ctx: Context) {
         fileName: String,
         input: InputStream,
         declaredBytes: Long = 0L,
+    ): ModelAsset = importLocalFiles(name, kind, engine, listOf(fileName to { input }))
+
+    /**
+     * Import model files that already are on the phone. They are streamed into
+     * `models/<id>/`, archives are unpacked, a normal `.READY` manifest is
+     * written and the model is registered so every picker can use it.
+     */
+    fun importLocalFiles(
+        name: String,
+        kind: String,
+        engine: String,
+        sources: List<Pair<String, () -> InputStream>>,
     ): ModelAsset {
+        require(sources.isNotEmpty()) { "no files" }
         val clean = LocalImportPlan.modelId(name, allAssets().map { it.id }.toSet())
         val dir = modelDir(clean)
         if (dir.exists()) throw IOException("model '$clean' already exists")
-        val safeName = LocalImportPlan.fileName(fileName)
         try {
             dir.mkdirs()
-            val target = File(dir, safeName)
-            var written = 0L
-            input.use { source ->
-                FileOutputStream(target).use { sink ->
-                    val buffer = ByteArray(1 shl 20)
-                    while (true) {
-                        val read = source.read(buffer)
-                        if (read < 0) break
-                        sink.write(buffer, 0, read)
-                        written += read
-                    }
-                }
+            for ((fileName, open) in sources) {
+                val target = File(dir, LocalImportPlan.fileName(fileName))
+                if (target.exists()) throw IOException("two files are called ${target.name}")
+                open().use { source -> FileOutputStream(target).use { sink -> source.copyTo(sink, 1 shl 20) } }
+                if (target.length() <= 0L) throw IOException("empty file: ${target.name}")
             }
-            if (written <= 0L) throw IOException("empty file")
-            val sha = sha256(target)
-            manifest(clean).writeText(
-                LocalImportPlan.manifest(
-                    id = clean,
-                    kind = kind,
-                    engine = engine,
-                    files = listOf(LocalImportPlan.LocalFile(safeName, written)),
-                    shas = mapOf(safeName to sha),
-                ))
+            ModelArchives.extractAll(dir)
+            val files = dir.walkTopDown().filter { it.isFile && it.length() > 0 }.sortedBy { it.path }.toList()
             val asset = ModelAsset(
                 id = clean,
                 kind = kind.ifBlank { "custom" },
                 label = name.ifBlank { clean },
                 engine = engine.ifBlank { "custom" },
-                note = if (declaredBytes > 0L) {
-                    "Imported from this phone (${written / 1048576} MB)"
-                } else {
-                    "Imported from this phone"
-                },
+                note = "Imported from this phone (${files.sumOf { it.length() } / 1048576} MB)",
                 custom = true,
-                files = listOf(ModelFile(
-                    path = safeName,
-                    url = "local://$safeName",
-                    sizeMb = written / 1_000_000L,
-                    sha256 = sha,
-                )),
+                files = files.map {
+                    val path = it.relativeTo(dir).invariantSeparatorsPath
+                    ModelFile(path, "local://$path", it.length() / 1_000_000L)
+                },
             )
-            val arr = try {
-                JSONArray(prefs.getString(KEY_CUSTOM, "[]") ?: "[]")
-            } catch (_: Exception) {
-                JSONArray()
-            }
-            arr.put(JSONObject()
-                .put("id", asset.id).put("kind", asset.kind).put("label", asset.label)
-                .put("url", "local://$safeName").put("file", safeName)
-                .put("sizeMb", asset.sizeMb).put("engine", asset.engine))
-            prefs.edit().putString(KEY_CUSTOM, arr.toString()).apply()
-            Log.i(TAG, "imported ${asset.id} ($written bytes) from local storage")
+            validateInstall(asset, dir)?.let { throw IOException("install unusable: $it") }
+            val shas = files.associate { it.relativeTo(dir).invariantSeparatorsPath to if (files.size <= 8) sha256(it) else "" }
+            manifest(clean).writeText(LocalImportPlan.manifest(
+                id = clean, kind = kind, engine = engine,
+                files = files.map { LocalImportPlan.LocalFile(it.relativeTo(dir).invariantSeparatorsPath, it.length()) },
+                shas = shas,
+            ))
+            // Voices have hundreds of small files; the manifest has them all, the list needs only the weights.
+            remember(asset.copy(files = asset.files.sortedByDescending { it.sizeMb }.take(8)))
+            Log.i(TAG, "imported ${asset.id}: ${files.size} file(s) from local storage")
             return asset
         } catch (e: Exception) {
             dir.deleteRecursively()
+            manifest(clean).delete()
             throw e
         }
     }
@@ -522,7 +502,7 @@ class ModelDownloader(private val ctx: Context) {
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
-            val buffer = ByteArray(8192)
+            val buffer = ByteArray(1 shl 20)
             var read: Int
             while (input.read(buffer).also { read = it } != -1) {
                 digest.update(buffer, 0, read)
@@ -613,8 +593,9 @@ class ModelDownloader(private val ctx: Context) {
             val hasWhisperGgml = files.any {
                 it.extension.equals("bin", true) && it.name.startsWith("ggml-")
             }
+            if (SherpaAsrEngine.files(dir) != null) return null
             if (files.none { it.name == "model.bin" || it.extension.equals("gguf", true) || hasWhisperGgml }) {
-                return "no ggml-*.bin / model.bin / .gguf in the audio model"
+                return "no ggml-*.bin / model.bin / .gguf / sherpa transducer in the audio model"
             }
             return null
         }

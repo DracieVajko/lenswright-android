@@ -9,7 +9,7 @@ class ModelEngineContractTest {
 
     private val known = setOf(
         "whisper.cpp", "onnxruntime", "vulkan-ncnn", "llama.cpp", "litertlm",
-        "llama.cpp-omni", "sd.cpp", "sherpa-onnx-tts")
+        "llama.cpp-omni", "sd.cpp", "sherpa-onnx-tts", "sherpa-onnx-asr")
 
     @Test
     fun everyAssetHasAKnownEngine() {
@@ -23,7 +23,7 @@ class ModelEngineContractTest {
         val audio = ModelCatalog.assets.filter { it.kind == "audio" }
         assertTrue(audio.isNotEmpty())
         assertEquals(
-            setOf("whisper.cpp", "llama.cpp-omni"),
+            setOf("whisper.cpp", "llama.cpp-omni", "sherpa-onnx-asr"),
             audio.map { it.engine }.toSet(),
         )
         val qwen = audio.filter { it.engine == "llama.cpp-omni" }

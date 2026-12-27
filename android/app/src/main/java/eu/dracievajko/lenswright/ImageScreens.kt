@@ -105,11 +105,20 @@ class UpscaleScreen(app: MainActivity, root: View) : Screen(app, root) {
 
     init {
         id<View>(R.id.btnUpscale).setOnClickListener {
-            run(it, "upscale", R.string.working_upscale, R.string.done_upscale) { put("scale", 2) }
+            withModel("upscale") { model ->
+                run(it, "upscale", R.string.working_upscale, R.string.done_upscale) { put("scale", 2).putOpt("model", model) }
+            }
         }
         id<View>(R.id.btnColorize).setOnClickListener {
-            run(it, "colorize", R.string.working_colorize, R.string.done_colorize) { put("model", "deoldify-artistic") }
+            withModel("colorize") { model ->
+                run(it, "colorize", R.string.working_colorize, R.string.done_colorize) { putOpt("model", model) }
+            }
         }
+    }
+
+    private fun withModel(kind: String, then: (String?) -> Unit) {
+        if (pick.picked == null) return toast(R.string.pick_image_first)
+        app.chooseModel(app.downloader.allAssets().filter { it.kind == kind && app.downloader.isReady(it.id) }, then)
     }
 
     private fun run(button: View, path: String, working: Int, done: Int, extra: JSONObject.() -> Unit) {
@@ -132,6 +141,14 @@ class UpscaleScreen(app: MainActivity, root: View) : Screen(app, root) {
     override fun restore(state: Bundle) = pick.restore(state)
 }
 
+/** Asks only when several models are installed; null lets the server decide. */
+fun MainActivity.chooseModel(installed: List<ModelAsset>, then: (String?) -> Unit) {
+    if (installed.size < 2 || AppConfig.connectionMode == "remote") return then(installed.singleOrNull()?.id)
+    dialog(getString(R.string.model_choose))
+        .setItems(installed.map { it.title }.toTypedArray()) { _, which -> then(installed[which].id) }
+        .setNegativeButton(R.string.action_cancel, null).show()
+}
+
 /** OCR and picture descriptions. */
 class ReadImageScreen(app: MainActivity, root: View) : Screen(app, root) {
     private val pick = ImagePick(app, "caption_image", id(R.id.btnPickImageCaption), id(R.id.captionImageLabel))
@@ -139,16 +156,21 @@ class ReadImageScreen(app: MainActivity, root: View) : Screen(app, root) {
     private val ocr: TextView = id(R.id.ocrOut)
 
     init {
-        id<View>(R.id.btnCaption).setOnClickListener { describe(it) }
+        id<View>(R.id.btnCaption).setOnClickListener { button ->
+            if (pick.picked == null) return@setOnClickListener toast(R.string.pick_image_first)
+            app.chooseModel(app.downloader.allAssets().filter {
+                it.kind in setOf("vlm", "les") && app.downloader.isReady(it.id) &&
+                    MiniCpmEngine.findModelFiles(app.downloader.modelDir(it.id)) != null
+            }) { describe(button, it) }
+        }
         id<View>(R.id.btnOcr).setOnClickListener { chooseModel(it) }
     }
 
-    private fun describe(button: View) {
-        if (pick.picked == null) return toast(R.string.pick_image_first)
+    private fun describe(button: View, model: String?) {
         app.job(button, caption, R.string.working_caption) {
             val image = pick.load() ?: run { caption.text = ""; return@job }
             val reply = withContext(Dispatchers.IO) {
-                ApiClient.post("${ApiClient.base()}/v1/images/caption", JSONObject().put("image", image))
+                ApiClient.post("${ApiClient.base()}/v1/images/caption", JSONObject().put("image", image).putOpt("model", model))
             }
             val text = reply.json?.let { it.optString("caption").ifEmpty { it.optString("text") } }.orEmpty()
             caption.text = if (reply.ok && text.isNotEmpty()) text else app.failure(reply)

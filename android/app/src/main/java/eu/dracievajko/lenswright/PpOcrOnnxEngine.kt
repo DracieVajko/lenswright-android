@@ -24,7 +24,7 @@ import kotlin.math.roundToInt
  *     text-line boxes, expanded by the unclip ratio (1.5).
  *  2. CRNN/CTC recognition: crop each box, resize to height 48 keeping aspect,
  *     normalise BGR to [-1,1], run rec.onnx → [1,T,C]; greedy CTC decode using
- *     dict.txt (label 0 = blank).
+ *     dict.txt or the character_dict of inference.yml (label 0 = blank).
  *
  * Weights come from real public sources (see ModelCatalog.kt):
  *  - det.onnx  : webnn/PP-OCRv5-ONNX (ch_PP-OCRv5_det.onnx)
@@ -75,9 +75,12 @@ object PpOcrOnnxEngine {
             env = e
             det = e.createSession(detFile.absolutePath, opts)
             rec = e.createSession(recFile.absolutePath, opts)
-            val lines = if (dictFile.isFile) {
-                dictFile.readLines(Charsets.UTF_8).map { it.trimEnd('\r') }
-            } else emptyList()
+            val config = File(dir, "inference.yml")
+            val lines = when {
+                dictFile.isFile -> dictFile.readLines(Charsets.UTF_8).map { it.trimEnd('\r') }
+                config.isFile -> yamlDictionary(config.readLines(Charsets.UTF_8))
+                else -> emptyList()
+            }
             // PaddleOCR dictionaries:
             //  - qefro keys start with an empty blank line (index 0 = blank)
             //  - the Chinese dict has no leading blank: labels = blank + chars + space
@@ -95,6 +98,23 @@ object PpOcrOnnxEngine {
             ready = false
             return false
         }
+    }
+
+    /** The `character_dict` list of PaddleOCR's inference.yml, in label order. */
+    internal fun yamlDictionary(lines: List<String>): List<String> {
+        val start = lines.indexOfFirst { it.trim() == "character_dict:" }
+        if (start < 0) return emptyList()
+        return lines.drop(start + 1).map { it.trimEnd('\r').trimStart(' ') }.takeWhile { it.startsWith("- ") || it == "-" }
+            .map { line ->
+                val raw = line.removePrefix("-").removePrefix(" ")
+                when {
+                    raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'") ->
+                        raw.substring(1, raw.length - 1).replace("''", "'")
+                    raw.length >= 2 && raw.startsWith("\"") && raw.endsWith("\"") ->
+                        org.json.JSONArray("[$raw]").getString(0)
+                    else -> raw
+                }
+            }
     }
 
     @Synchronized

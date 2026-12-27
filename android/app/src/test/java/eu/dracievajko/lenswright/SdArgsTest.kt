@@ -24,6 +24,16 @@ class SdArgsTest {
     }
 
     @Test
+    fun `an LCM model gets its own sampler`() {
+        fun args(name: String) = SdArgs.txt2img(File(name), "cat", "", File("o.png"), 512, 512, 6, 1f, 1, threads = 4)
+        assertEquals("lcm", args("DreamShaper8_LCM_q8_0.gguf").let { it[it.indexOf("--sampling-method") + 1] })
+        assertFalse(args("sd_turbo.gguf").contains("--sampling-method"))
+        assertTrue(args("sd_turbo.gguf").contains("--vae-tiling"))
+        assertTrue(SdArgs.isFast(File("sd_turbo.gguf")))
+        assertFalse(SdArgs.isFast(File("stable-diffusion-v1-5.gguf")))
+    }
+
+    @Test
     fun `negative prompt is omitted when blank`() {
         val args = SdArgs.txt2img(
             File("m.gguf"), "cat", "  ", File("o.png"), 256, 256, 4, 1.0f, 1)

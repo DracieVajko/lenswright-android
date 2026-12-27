@@ -5,8 +5,10 @@ import android.util.Log
 import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsZipVoiceModelConfig
 import java.io.File
 
@@ -21,6 +23,8 @@ import java.io.File
  *  - ZipVoice distill int8: encoder/decoder + tokens + lexicon (+ vocos vocoder
  *    and lexicon-en-us.txt). Zero-shot voice cloning (English/Chinese text)
  *    from a short reference clip + its transcript.
+ *  - Kokoro: model + voices.bin + tokens + espeak-ng-data. English voices.
+ *  - VITS: one .onnx + tokens, sometimes a lexicon. One language per model. Not Piper, it needs espeak.
  */
 object SherpaTtsEngine {
     private const val TAG = "SherpaTts"
@@ -38,6 +42,37 @@ object SherpaTtsEngine {
         "Male 1", "Male 2", "Male 3", "Male 4", "Male 5",
     )
 
+    /** English voices of Kokoro multi-lang v1.0 in voices.bin order (speakers 0..27). */
+    val KOKORO_VOICES = listOf(
+        "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole",
+        "af_nova", "af_river", "af_sarah", "af_sky", "am_adam", "am_echo", "am_eric",
+        "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck", "am_santa", "bf_alice",
+        "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
+    )
+
+    /** A voice the user can pick: speaker id, name and two-letter language ("multi" = many). */
+    data class Voice(val sid: Int, val name: String, val language: String)
+
+    /** The voices of an installed model; empty when it needs a recording (voice cloning). */
+    fun voices(dir: File, title: String): List<Voice> = when (modelKind(dir)) {
+        "supertonic" -> SUPERTONIC_VOICE_NAMES.mapIndexed { sid, name -> Voice(sid, "Supertonic · $name", "multi") }
+        "kokoro" ->
+            if (File(dir, "lexicon-us-en.txt").isFile) KOKORO_VOICES.mapIndexed { sid, name ->
+                val accent = if (name[0] == 'b') "UK" else "US"
+                Voice(sid, "Kokoro · ${name.substringAfter('_').replaceFirstChar { it.uppercase() }} ($accent)", "en")
+            } else listOf(Voice(0, title, "en"))
+        "vits" -> listOf(Voice(0, title, vitsLanguage(dir)))
+        else -> emptyList()
+    }
+
+    /** Piper names its weights by locale: "sk_SK-lili-medium.onnx" -> "sk". */
+    fun vitsLanguage(dir: File): String = weights(dir)?.name
+        ?.let { Regex("^([a-z]{2})_[A-Z]{2}-").find(it) }?.groupValues?.get(1) ?: "multi"
+
+    private fun weights(dir: File): File? = dir.listFiles().orEmpty()
+        .filter { it.isFile && it.extension.equals("onnx", true) }.sortedBy { it.name }
+        .let { all -> all.firstOrNull { "int8" in it.name } ?: all.firstOrNull() }
+
     @Volatile private var engine: OfflineTts? = null
     @Volatile private var loadedId: String = ""
     @Volatile private var loadedDir: String = ""
@@ -51,12 +86,15 @@ object SherpaTtsEngine {
 
     fun isLoaded(): Boolean = engine != null
 
-    /** "supertonic" | "zipvoice" | "" from the files present in a model dir. */
+    /** "supertonic" | "zipvoice" | "kokoro" | "vits" | "" from the files present in a model dir. */
     fun modelKind(dir: File): String {
         fun f(n: String) = File(dir, n).isFile
         return when {
             f("tts.json") && f("duration_predictor.int8.onnx") && f("vector_estimator.int8.onnx") -> "supertonic"
             f("encoder.int8.onnx") && f("decoder.int8.onnx") && f("tokens.txt") -> "zipvoice"
+            f("voices.bin") && f("tokens.txt") && weights(dir) != null -> "kokoro"
+            // A transducer (speech to text) also has tokens.txt, but several networks.
+            f("tokens.txt") && dir.listFiles().orEmpty().count { it.extension == "onnx" } == 1 -> "vits"
             else -> ""
         }
     }
@@ -106,6 +144,31 @@ object SherpaTtsEngine {
                         provider = "cpu",
                     )
                 }
+                "kokoro" -> OfflineTtsModelConfig(
+                    kokoro = OfflineTtsKokoroModelConfig(
+                        model = weights(dir)!!.absolutePath,
+                        voices = path("voices.bin"),
+                        tokens = path("tokens.txt"),
+                        dataDir = path("espeak-ng-data"),
+                        lexicon = listOf("lexicon-us-en.txt", "lexicon-zh.txt").map { File(dir, it) }
+                            .filter { it.isFile }.joinToString(",") { it.absolutePath },
+                    ),
+                    numThreads = threads,
+                    provider = "cpu",
+                )
+                "vits" -> if (File(dir, "espeak-ng-data").isDirectory && !File(dir, "lexicon.txt").isFile) {
+                    // sherpa-onnx 2 no longer contains espeak, which turns text into sounds for Piper.
+                    throw IllegalArgumentException("Piper voices need espeak, which is not part of this app. Use Supertonic or Kokoro.")
+                } else OfflineTtsModelConfig(
+                    vits = OfflineTtsVitsModelConfig(
+                        model = weights(dir)!!.absolutePath,
+                        lexicon = File(dir, "lexicon.txt").takeIf { it.isFile }?.absolutePath.orEmpty(),
+                        tokens = path("tokens.txt"),
+                        dataDir = File(dir, "espeak-ng-data").takeIf { it.isDirectory }?.absolutePath.orEmpty(),
+                    ),
+                    numThreads = threads,
+                    provider = "cpu",
+                )
                 else -> OfflineTtsModelConfig(numThreads = threads)
             }
             val config = OfflineTtsConfig(model = modelConfig)
@@ -209,6 +272,7 @@ object SherpaTtsEngine {
                     )
                     e.generateWithConfig(text, gen)
                 }
+                "kokoro", "vits" -> e.generate(text, sid.coerceIn(0, e.numSpeakers().coerceAtLeast(1) - 1), rate)
                 else -> {
                     lastError = "unsupported TTS engine kind: $kind"
                     return null

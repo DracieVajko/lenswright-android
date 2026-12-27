@@ -96,7 +96,7 @@ class NativeWorkerService : Service() {
         val bitmap = BitmapFactory.decodeFile(input.absolutePath)
             ?: throw IllegalArgumentException("cannot decode image")
         try {
-            if (!SmolVlmEngine.isReady() && !SmolVlmEngine.init(this, modelDir)) {
+            if (!SmolVlmEngine.init(this, modelDir)) {
                 throw IllegalStateException("VLM init failed: ${SmolVlmEngine.lastError}")
             }
             return SmolVlmEngine.caption(

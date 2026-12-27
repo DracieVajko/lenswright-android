@@ -92,6 +92,27 @@ object MiniCpmEngine {
         return if (model != null && mmproj != null) model to mmproj else null
     }
 
+    /** Speech to text with an audio model (Qwen3-ASR): GGUF + audio projector. Up to 15 minutes. */
+    fun transcribe(ctx: Context, modelDir: File, samples: FloatArray): MiniCpmResult {
+        val seconds = samples.size / 16000.0
+        val wav = File(ctx.cacheDir, "asr-${System.nanoTime()}.wav")
+        try {
+            wav.writeBytes(PcmWav.wav16k(samples))
+            return generate(
+                ctx, modelDir,
+                prompt = "Transcribe the audio.",
+                maxTokens = 1024,
+                slots = 0,
+                context = if (seconds <= 300) 8192 else if (seconds <= 600) 16384 else 32768,
+                threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6),
+                temperature = 0f,
+                audio = wav,
+            )
+        } finally {
+            wav.delete()
+        }
+    }
+
     @Synchronized
     fun generate(
         ctx: Context,
@@ -115,8 +136,10 @@ object MiniCpmEngine {
                 "missing LCO GGUF or mmproj in ${modelDir.absolutePath}",
                 System.currentTimeMillis() - started,
             )
+        // Only a mixture-of-experts model has experts to put into slots.
+        val moe = runCatching { GgufReader.read(pair.first).isMoe }.getOrDefault(true)
         val first = runOnce(
-            ctx, bin, pair, prompt, maxTokens, slots, context, threads,
+            ctx, bin, pair, prompt, maxTokens, if (moe) slots else 0, context, threads,
             temperature, depth, image, audio, started,
         )
         // Dense models refuse a slot bank. Retry once without it; the failed
@@ -175,12 +198,11 @@ object MiniCpmEngine {
                 System.currentTimeMillis() - started,
             )
         }
-        // mtmd-cli falls back to its chat loop when no image is supplied; EOF
-        // makes it answer the -p prompt once and exit instead of waiting.
+        val chat = image == null && audio == null
         try {
-            process.outputStream.close()
+            process.outputStream.use { if (chat) it.write(MiniCpmArgs.question(prompt).toByteArray()) }
         } catch (_: Exception) {
-            // already closed
+            // The program ended early; its exit code says why.
         }
         val output = StringBuilder()
         val reader = Thread {
@@ -199,7 +221,7 @@ object MiniCpmEngine {
             return MiniCpmResult(false, "", "timed out after ${TIMEOUT_SECONDS}s", elapsed)
         }
         reader.join(3000)
-        val cleaned = cleanOutput(output.toString(), prompt)
+        val cleaned = cleanOutput(if (chat) chatAnswer(output.toString()) else output.toString(), prompt)
         val logText = if (log.isFile) log.readText() else ""
         val logTail = logText.takeLast(1200)
         val stderrTail = if (stderrFile.isFile) stderrFile.readText().takeLast(600) else ""
@@ -229,6 +251,14 @@ object MiniCpmEngine {
             .lastOrNull()
             ?.groupValues?.getOrNull(1)
             ?.toDoubleOrNull()
+
+    /** The answer between the first and the last "> " of a conversation with one question. */
+    internal fun chatAnswer(raw: String): String {
+        val text = raw.replace("\r", "")
+        val start = text.indexOf("\n> ")
+        if (start < 0) return text
+        return text.substring(start + 3).trimEnd().removeSuffix("\n>").trim()
+    }
 
     /** llama.cpp writes logs to the log file; keep stdout clean anyway. */
     internal fun cleanOutput(raw: String, prompt: String): String {

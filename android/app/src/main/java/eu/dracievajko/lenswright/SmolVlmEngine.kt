@@ -50,6 +50,9 @@ object SmolVlmEngine {
             Log.w(TAG, lastError)
             return false
         }
+        // Another model may still be loaded: keep it only when it is the wanted one.
+        if (isReady && modelDir == dir) return true
+        release()
         return try {
             modelDir = dir
             if (!dir.exists()) {

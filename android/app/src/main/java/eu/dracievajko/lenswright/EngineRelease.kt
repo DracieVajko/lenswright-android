@@ -19,7 +19,10 @@ object EngineRelease {
         RealEsrganOnnxEngine.release()
     }
 
-    fun releaseWhisper() = NativeLock.withLock { WhisperLib.release() }
+    fun releaseWhisper() = NativeLock.withLock {
+        WhisperLib.release()
+        SherpaAsrEngine.release()
+    }
 
     fun releaseVlm() = NativeLock.withLock { SmolVlmEngine.release() }
 

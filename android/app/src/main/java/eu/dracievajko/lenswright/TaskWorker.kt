@@ -134,9 +134,7 @@ class TaskWorker(
         val weights = dir.walkTopDown().firstOrNull { f ->
             f.isFile && SD_WEIGHT_EXTENSIONS.any { f.name.endsWith(it, ignoreCase = true) }
         }
-        val useSd = (asset?.engine?.contains("stable-diffusion", ignoreCase = true) == true ||
-            asset?.engine?.equals("sd.cpp", ignoreCase = true) == true) &&
-            weights != null && SdEngine.binary(ctx) != null
+        val useSd = weights != null && SdEngine.binary(ctx) != null
 
         val bmp: android.graphics.Bitmap? = if (useSd) {
             generateWithSd(task, weights!!)
@@ -193,6 +191,7 @@ class TaskWorker(
             steps = task.steps.coerceIn(1, 50),
             cfgScale = task.guidance.coerceIn(1.0f, 20.0f),
             seed = task.seed,
+            threads = HardwareProfile.optimalThreads(ctx),
         )
         val result = SdEngine.run(ctx, args) ?: return null
         if (result.exitCode != 0 || !out.isFile) {
@@ -352,6 +351,20 @@ class TaskWorker(
         modelDir: File,
         name: String,
     ): Boolean {
+        if (File(modelDir, "rec.onnx").isFile) {
+            val text = NativeLock.withLock {
+                try {
+                    if (PpOcrOnnxEngine.init(applicationContext, modelDir)) PpOcrOnnxEngine.ocr(bitmap) else null
+                } finally {
+                    PpOcrOnnxEngine.release()
+                }
+            }
+            if (text.isNullOrBlank()) {
+                Log.w(TAG, "OCR found no text: ${PpOcrOnnxEngine.lastError}")
+                return false
+            }
+            return saveText(task, text, name)
+        }
         val png = cachePng(bitmap, "ocr") ?: return false
         val reply = try {
             NativeWorkerClient.ocr(
@@ -474,7 +487,18 @@ class TaskWorker(
                 continue
             }
 
-            val text = WhisperLib.transcribe(model, pcm, task.language)
+            val dir = downloader.modelDir(task.modelId)
+            val text = when {
+                MiniCpmEngine.findModelFiles(dir) != null ->
+                    MiniCpmEngine.transcribe(ctx, dir, pcm).let { if (it.ok) it.text else "[error] ${it.error.takeLast(140)}" }
+                SherpaAsrEngine.files(dir) != null -> runCatching {
+                    val step = 30 * 16000
+                    (pcm.indices step step).flatMap { at ->
+                        NativeLock.withLock { SherpaAsrEngine.transcribe(dir, pcm.copyOfRange(at, minOf(at + step, pcm.size)), 0.0) }
+                    }.joinToString(" ") { it.third }
+                }.getOrElse { "[error] ${it.message}" }
+                else -> WhisperLib.transcribe(model, pcm, task.language)
+            }
             if (text.isBlank() || text.startsWith("[error]") || text.startsWith("[stub]")) {
                 Log.w(TAG, "transcription failed for $name: ${text.take(160)}")
                 failed++

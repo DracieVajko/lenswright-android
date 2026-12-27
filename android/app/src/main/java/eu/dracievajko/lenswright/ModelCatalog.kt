@@ -65,6 +65,12 @@ object ModelCatalog {
     private fun ggml(name: String, sizeMb: Long, sha: String = ""): ModelFile =
         ModelFile("ggml-$name.bin", "$WHISPER/ggml-$name.bin", sizeMb, sha)
 
+    private const val SHERPA_TTS = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models"
+
+    /** A Hugging Face file pinned to a commit, so it cannot change unnoticed. */
+    private fun hf(repo: String, commit: String, name: String, sizeMb: Long, sha: String, path: String = name): ModelFile =
+        ModelFile(path, "https://huggingface.co/$repo/resolve/$commit/$name", sizeMb, sha)
+
 /** Whisper (whisper.cpp GGML) — local transcription. */
     private val audio: List<ModelAsset> = listOf(
         ModelAsset(
@@ -108,6 +114,21 @@ object ModelCatalog {
             label = "Whisper Tiny q8_0 — 43 MB",
             files = listOf(ggml("tiny-q8_0", 43, "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca")),
             note = "Smallest usable option; low accuracy for Slovak.",
+        ),
+        ModelAsset(
+            id = "parakeet-tdt-0.6b-v3", kind = "audio", engine = "sherpa-onnx-asr",
+            label = "NVIDIA Parakeet TDT 0.6B v3 INT8 – 671 MB, 25 European languages",
+            files = listOf(
+                hf("csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "1b9656b62082e659d631466eedad15e7fa75b2e0", "encoder.int8.onnx",
+                    653, "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f"),
+                hf("csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "1b9656b62082e659d631466eedad15e7fa75b2e0", "decoder.int8.onnx",
+                    12, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+                hf("csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "1b9656b62082e659d631466eedad15e7fa75b2e0", "joiner.int8.onnx",
+                    6, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+                hf("csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "1b9656b62082e659d631466eedad15e7fa75b2e0", "tokens.txt",
+                    1, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+            ),
+            note = "25 European languages including Slovak and Czech, with punctuation. Detects the language itself. CC-BY-4.0.",
         ),
         // Qwen3-ASR (Apache-2.0, ggml-org conversions) runs through the
         // bundled llama.cpp-omni mtmd audio projector. BF16 mmproj is the
@@ -188,6 +209,36 @@ object ModelCatalog {
                     "https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7/resolve/main/tokenizer/merges.txt", 1),
             ),
             note = "LCM distilled SD 1.5, full-precision ONNX (by Tim Luo SimianLuo). Verified: generates a correct image in 4 steps.",
+        ),
+        ModelAsset(
+            id = "dreamshaper-8-lcm-q8", kind = "image", engine = "sd.cpp",
+            label = "DreamShaper 8 LCM Q8 – 1.8 GB, 4 to 8 steps",
+            files = listOf(
+                hf("haven-ai-companion/dreamshaper8-lcm-gguf", "56ac67e016b599c1eaf5be04e68980ff6bbdfa32", "DreamShaper8_LCM_q8_0.gguf",
+                    1802, "dd06826d1eca711efa38190395a5ee949d0427fc6422c39433358a815e5b066c"),
+            ),
+            note = "One of the most popular Stable Diffusion 1.5 models, in its fast version. CreativeML OpenRAIL-M.",
+            runtimeAvailable = true,
+        ),
+        ModelAsset(
+            id = "sd-turbo-q8", kind = "image", engine = "sd.cpp",
+            label = "SD-Turbo Q8 – 2.0 GB, 1 to 4 steps",
+            files = listOf(
+                hf("Green-Sky/SD-Turbo-GGUF", "19a31586d02d64a73b4419bc193b3ecfaf38e1f0", "sd_turbo-f16-q8_0.gguf",
+                    2024, "d50be7655f0a554cf8041c145d88b210bd5f3c545423119dee62ae08cae51580"),
+            ),
+            note = "The fastest option: one to four steps. Stability AI licence, check it before commercial use.",
+            runtimeAvailable = true,
+        ),
+        ModelAsset(
+            id = "stable-diffusion-v1-5-q8", kind = "image", engine = "sd.cpp",
+            label = "Stable Diffusion 1.5 Q8 – 1.8 GB, 15 or more steps",
+            files = listOf(
+                hf("second-state/stable-diffusion-v1-5-GGUF", "031b5f5df991f511b3f5fa8fed6d99048ababb69", "stable-diffusion-v1-5-pruned-emaonly-Q8_0.gguf",
+                    1764, "d0555243938c62faeefb4ac93f6c7a053ad373a4290c5256bce229aeb193bf94"),
+            ),
+            note = "The classic base model. Needs at least 15 steps, so one picture takes several minutes. CreativeML OpenRAIL-M.",
+            runtimeAvailable = true,
         ),
         // Z-Image Turbo (Tongyi-MAI) GGUF — runtime pending: stable-diffusion.cpp
         // also needs the Qwen3-4B text encoder and the FLUX VAE, which are not wired yet.
@@ -469,6 +520,78 @@ private val les: List<ModelAsset> = listOf(
 /** VLM: runtime is llama.cpp (libmtmd) — not bundled yet; experimental. */
     private val vlm: List<ModelAsset> = listOf(
         ModelAsset(
+            id = "qwen3.5-0.8b", kind = "vlm", engine = "llama.cpp",
+            label = "Qwen3.5 0.8B Q8 – 1.0 GB, chat and pictures",
+            files = listOf(
+                hf("unsloth/Qwen3.5-0.8B-GGUF", "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0", "Qwen3.5-0.8B-Q8_0.gguf",
+                    812, "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"),
+                hf("unsloth/Qwen3.5-0.8B-GGUF", "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0", "mmproj-F16.gguf",
+                    205, "56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453"),
+            ),
+            note = "Small and quick; answers questions and describes pictures. Apache-2.0.",
+            runtimeAvailable = true,
+        ),
+        ModelAsset(
+            id = "qwen3.5-2b", kind = "vlm", engine = "llama.cpp",
+            label = "Qwen3.5 2B Q4 – 1.9 GB, chat and pictures",
+            files = listOf(
+                hf("unsloth/Qwen3.5-2B-GGUF", "f6d5376be1edb4d416d56da11e5397a961aca8ae", "Qwen3.5-2B-Q4_K_M.gguf",
+                    1281, "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),
+                hf("unsloth/Qwen3.5-2B-GGUF", "f6d5376be1edb4d416d56da11e5397a961aca8ae", "mmproj-F16.gguf",
+                    668, "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7"),
+            ),
+            note = "A good balance of speed and quality for most phones. Apache-2.0.",
+            runtimeAvailable = true,
+        ),
+        ModelAsset(
+            id = "qwen3.5-4b", kind = "vlm", engine = "llama.cpp",
+            label = "Qwen3.5 4B Q4 – 3.4 GB, chat and pictures",
+            files = listOf(
+                hf("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523", "Qwen3.5-4B-Q4_K_M.gguf",
+                    2741, "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"),
+                hf("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523", "mmproj-F16.gguf",
+                    672, "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"),
+            ),
+            note = "Better answers; for phones with 8 GB of memory or more. Apache-2.0.",
+            runtimeAvailable = true,
+        ),
+        ModelAsset(
+            id = "qwen3-vl-2b", kind = "vlm", engine = "llama.cpp",
+            label = "Qwen3-VL 2B Q4 – 1.6 GB, pictures",
+            files = listOf(
+                hf("Qwen/Qwen3-VL-2B-Instruct-GGUF", "52d6c8ffea26cc873ac5ad116f8631268d7eb503", "Qwen3VL-2B-Instruct-Q4_K_M.gguf",
+                    1107, "089d75c52f4b7ffc56ba998ffc50aae89fcafc755f9e7208aacca281dca6c2ae"),
+                hf("Qwen/Qwen3-VL-2B-Instruct-GGUF", "52d6c8ffea26cc873ac5ad116f8631268d7eb503", "mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf",
+                    445, "f9a68fabba69c3b81e153367b2c7521030b0fa8bb0de400c9599c8e6725f9c82"),
+            ),
+            note = "Made for pictures, documents and text in photos. Apache-2.0.",
+            runtimeAvailable = true,
+        ),
+        ModelAsset(
+            id = "minicpm-v-4.6", kind = "vlm", engine = "llama.cpp",
+            label = "MiniCPM-V 4.6 Q4 – 1.6 GB, pictures",
+            files = listOf(
+                hf("openbmb/MiniCPM-V-4.6-gguf", "ac0c3e0252360919973176bf63a2dbffdc67d6bd", "MiniCPM-V-4_6-Q4_K_M.gguf",
+                    529, "6b0c74962c44bc6bf4b655b9b02c13eda9d5a0491543ae976d1ac18e4b7892e2"),
+                hf("openbmb/MiniCPM-V-4.6-gguf", "ac0c3e0252360919973176bf63a2dbffdc67d6bd", "mmproj-model-f16.gguf",
+                    1109, "ca931d861d0801d9003e50697cd764721a334107c0e0415a51168ee1938462de"),
+            ),
+            note = "A small model for describing pictures. Apache-2.0.",
+            runtimeAvailable = true,
+        ),
+        ModelAsset(
+            id = "gemma-4-e2b-vision", kind = "vlm", engine = "llama.cpp",
+            label = "Gemma 4 E2B Q4 – 4.1 GB, chat and pictures",
+            files = listOf(
+                hf("unsloth/gemma-4-E2B-it-GGUF", "0314792d7f1f7e229411f620751375812bb9faf2", "gemma-4-E2B-it-Q4_K_M.gguf",
+                    3107, "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8"),
+                hf("unsloth/gemma-4-E2B-it-GGUF", "0314792d7f1f7e229411f620751375812bb9faf2", "mmproj-F16.gguf",
+                    986, "140be8d7849741f88c50757d529b84373ee8e27052cc2236855b537f4a8215fa"),
+            ),
+            note = "Google's phone-sized model with picture input; needs 8 GB of memory or more. Apache-2.0.",
+            runtimeAvailable = true,
+        ),
+        ModelAsset(
             id = "gemma4-e2b-gguf", kind = "vlm", engine = "llama.cpp",
             label = "Gemma4 E2B Instruct Q4_0 (text) - 3.2 GB",
             files = listOf(
@@ -520,6 +643,45 @@ private val les: List<ModelAsset> = listOf(
 
 /** OCR: Xiaomi-OCR-0 as the official LiteRT-LM conversion (com.google.ai.edge.litertlm). */
 private val ocr: List<ModelAsset> = listOf(
+        ModelAsset(
+            id = "pp-ocrv6-small", kind = "ocr", engine = "onnxruntime",
+            label = "PP-OCRv6 small – 31 MB, about 50 languages",
+            files = listOf(
+                hf("PaddlePaddle/PP-OCRv6_small_det_onnx", "28fe5895c24fd108c19eb3e8479f4ab385fbfc62", "inference.onnx",
+                    10, "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e", "det.onnx"),
+                hf("PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.onnx",
+                    21, "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634", "rec.onnx"),
+                hf("PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.yml",
+                    1, "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"),
+            ),
+            note = "The newest PaddleOCR: one model for Latin scripts (Slovak, Czech, …), English, Chinese and Japanese. Apache-2.0.",
+        ),
+        ModelAsset(
+            id = "pp-ocrv6-medium", kind = "ocr", engine = "onnxruntime",
+            label = "PP-OCRv6 medium – 139 MB, about 50 languages",
+            files = listOf(
+                hf("PaddlePaddle/PP-OCRv6_medium_det_onnx", "61323801669c338b7891481ec7bac61ce31b576a", "inference.onnx",
+                    62, "eb13b44b25bb36f89528b68720af8a61d9cf381176107f465db1757b65d086e1", "det.onnx"),
+                hf("PaddlePaddle/PP-OCRv6_medium_rec_onnx", "50c7eacafc52fa7bcf4194e8cd08e46f8558504b", "inference.onnx",
+                    77, "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba", "rec.onnx"),
+                hf("PaddlePaddle/PP-OCRv6_medium_rec_onnx", "50c7eacafc52fa7bcf4194e8cd08e46f8558504b", "inference.yml",
+                    1, "991b700facf5b50a7de193468207d5f4255b538dde0d312ae3b7c7a9b6873129"),
+            ),
+            note = "The most accurate PaddleOCR model for the phone; slower. Apache-2.0.",
+        ),
+        ModelAsset(
+            id = "pp-ocrv6-tiny", kind = "ocr", engine = "onnxruntime",
+            label = "PP-OCRv6 tiny – 6 MB",
+            files = listOf(
+                hf("PaddlePaddle/PP-OCRv6_tiny_det_onnx", "2ba1506c0380b8f0b03dd142459aac66d4421f6c", "inference.onnx",
+                    2, "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8", "det.onnx"),
+                hf("PaddlePaddle/PP-OCRv6_tiny_rec_onnx", "2612ab37152ae0a677521bae4e1e3d4fb4cf7c30", "inference.onnx",
+                    4, "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6", "rec.onnx"),
+                hf("PaddlePaddle/PP-OCRv6_tiny_rec_onnx", "2612ab37152ae0a677521bae4e1e3d4fb4cf7c30", "inference.yml",
+                    1, "66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1"),
+            ),
+            note = "The smallest and fastest one, with more mistakes. Apache-2.0.",
+        ),
     ModelAsset(
         id = "xiaomi-ocr-0", kind = "ocr", engine = "litertlm",
         label = "Xiaomi-OCR-0 int8 LiteRT-LM — 1.25 GB, OCR / tables / key info",
@@ -635,6 +797,15 @@ private val ocr: List<ModelAsset> = listOf(
                    "English, German and 27 more languages. Runs on CPU in ~1 s per sentence.",
         ),
         ModelAsset(
+            id = "kokoro-82m-en", kind = "tts", engine = "sherpa-onnx-tts",
+            label = "Kokoro 82M INT8 – 132 MB, 28 English voices",
+            files = listOf(
+                ModelFile("kokoro-int8-multi-lang-v1_0.tar.bz2", "$SHERPA_TTS/kokoro-int8-multi-lang-v1_0.tar.bz2",
+                    132, "986f8279096a8feeba7debbb229c9d878cb52caed46ad53279b2a0557bf121d7"),
+            ),
+            note = "The most popular small voice model; very natural English. Apache-2.0.",
+        ),
+        ModelAsset(
             id = "zipvoice-clone-en", kind = "tts", engine = "sherpa-onnx-tts",
             label = "ZipVoice Distill int8 — 163 MB, voice cloning (EN/ZH)",
             files = listOf(
@@ -697,6 +868,20 @@ private val ocr: List<ModelAsset> = listOf(
         "ddcolor-artistic" to ("unknown" to "onnx"),
         "supertonic-3-tts" to ("INT8" to "sherpa"),
         "zipvoice-clone-en" to ("INT8" to "sherpa"),
+        "parakeet-tdt-0.6b-v3" to ("INT8" to "sherpa"),
+        "dreamshaper-8-lcm-q8" to ("Q8_0" to "gguf"),
+        "sd-turbo-q8" to ("Q8_0" to "gguf"),
+        "stable-diffusion-v1-5-q8" to ("Q8_0" to "gguf"),
+        "qwen3.5-0.8b" to ("Q8_0" to "gguf"),
+        "qwen3.5-2b" to ("Q4_K_M" to "gguf"),
+        "qwen3.5-4b" to ("Q4_K_M" to "gguf"),
+        "qwen3-vl-2b" to ("Q4_K_M" to "gguf"),
+        "minicpm-v-4.6" to ("Q4_K_M" to "gguf"),
+        "gemma-4-e2b-vision" to ("Q4_K_M" to "gguf"),
+        "pp-ocrv6-tiny" to ("FP32" to "onnx"),
+        "pp-ocrv6-small" to ("FP32" to "onnx"),
+        "pp-ocrv6-medium" to ("FP32" to "onnx"),
+        "kokoro-82m-en" to ("INT8" to "sherpa"),
     )
 
     val assets: List<ModelAsset> =
@@ -729,7 +914,11 @@ private val ocr: List<ModelAsset> = listOf(
         "vlm" to "VLM", "vl" to "VL", "ocr" to "OCR", "tts" to "TTS",
         "gguf" to "GGUF", "onnx" to "ONNX", "ncnn" to "NCNN", "q5_0" to "Q5_0",
         "q8_0" to "Q8_0", "int8" to "INT8", "fp8" to "FP8", "v3" to "v3",
-        "v2" to "v2", "2b" to "2B", "500m" to "500M",
+        "v2" to "v2", "2b" to "2B", "500m" to "500M", "0.8b" to "0.8B", "4b" to "4B",
+        "82m" to "82M", "0.6b" to "0.6B", "e2b" to "E2B", "lcm" to "LCM", "sd" to "SD", "asr" to "ASR",
+        "tdt" to "TDT", "ocrv5" to "OCRv5", "ocrv6" to "OCRv6", "pp" to "PP", "q8" to "Q8",
+        "sk" to "SK", "cs" to "CS", "en" to "EN", "de" to "DE", "pl" to "PL", "hu" to "HU",
+        "uk" to "UK", "es" to "ES", "fr" to "FR", "it" to "IT",
     )
 
     /** "whisper-large-v3-turbo-q5_0" -> "Whisper Large v3 Turbo Q5_0". */

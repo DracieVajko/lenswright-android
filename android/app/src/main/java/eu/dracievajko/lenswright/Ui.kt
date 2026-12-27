@@ -65,6 +65,13 @@ object Files {
 }
 
 object Format {
+    /** 1500000 -> "1.5M", for download counts. */
+    fun count(n: Long): String = when {
+        n >= 1_000_000 -> String.format(java.util.Locale.getDefault(), "%.1fM", n / 1e6)
+        n >= 1_000 -> "${n / 1_000}k"
+        else -> "$n"
+    }
+
     fun size(bytes: Long): String = when {
         bytes >= 1_000_000_000 -> String.format(Locale.getDefault(), "%.1f GB", bytes / 1e9)
         bytes >= 1_000_000 -> String.format(Locale.getDefault(), "%.0f MB", bytes / 1e6)

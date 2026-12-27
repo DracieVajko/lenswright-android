@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### What you will notice
+
+- Your own models: search Hugging Face or GitHub, choose files in the phone or paste
+  a link. The app shows only what it can run and which files belong together.
+- New models: Parakeet v3 for fast speech recognition in 25 languages, PP-OCRv6,
+  Whisper Small, Medium and Turbo, Kokoro voices, DreamShaper LCM and SD Turbo,
+  Qwen 3.5, Qwen3-VL, MiniCPM-V 4.6, SmolVLM2 2.2B, Gemma 4 and DDColor.
+- The chat of the API answers text without a picture and remembers the conversation.
+
+### Fixed
+
+- Upscaling could return a black picture.
+- A text question to a picture model could fill the memory until Android closed the
+  app. Small models also failed because they were started like expert models.
+- A model that is already installed is not downloaded again.
+
 ## 0.9.3
 
 ### What you will notice

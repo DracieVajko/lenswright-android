@@ -19,6 +19,7 @@ class MiniCpmArgsTest {
             context = 4096,
             threads = 4,
             logFile = File("les.log"),
+            image = File("page.png"),
         )
         assertEquals(File("LCO-model.gguf").absolutePath, args[args.indexOf("-m") + 1])
         assertEquals(File("mmproj-f16.gguf").absolutePath, args[args.indexOf("--mmproj") + 1])
@@ -36,6 +37,15 @@ class MiniCpmArgsTest {
             File("m.gguf"), File("mmproj.gguf"), "read this",
             image = File("page.png"))
         assertEquals(File("page.png").absolutePath, args[args.indexOf("--image") + 1])
+    }
+
+    @Test
+    fun `a question without a picture is one line and always ends the program`() {
+        assertFalse(MiniCpmArgs.chat(File("m.gguf"), File("mmproj.gguf"), "hi").contains("-p"))
+        assertEquals("first second\n/quit\n", MiniCpmArgs.question("first\n\n  second "))
+        assertEquals("quit\n/quit\n", MiniCpmArgs.question("/quit"))
+        val raw = "\n Running in chat mode, available commands:\n   /quit or /exit   exit the program\n\n> \n Bratislava.\n> \n\n"
+        assertEquals("Bratislava.", MiniCpmEngine.chatAnswer(raw))
     }
 
     @Test

@@ -36,7 +36,11 @@ object MiniCpmArgs {
         if (audio != null) {
             add("--audio"); add(audio.absolutePath)
         }
-        add("-p"); add(prompt)
+        // Without a picture or a sound the program ignores -p and reads questions
+        // from standard input, see [question].
+        if (image != null || audio != null) {
+            add("-p"); add(prompt)
+        }
         add("-n"); add(maxTokens.coerceIn(1, 4096).toString())
         add("-c"); add(context.coerceIn(512, 32768).toString())
         add("-t"); add(threads.coerceIn(1, 8).toString())
@@ -58,6 +62,13 @@ object MiniCpmArgs {
             add("--log-file"); add(logFile.absolutePath)
         }
     }
+
+    /**
+     * What a conversation without a picture gets on standard input: one line is one
+     * question. It must end with /quit, the program never stops at the end of input.
+     */
+    fun question(prompt: String): String =
+        prompt.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ").removePrefix("/") + "\n/quit\n"
 
     /** Environment that arms Lookahead Expert Scheduling. */
     fun environment(depth: Int = 1): Map<String, String> = mapOf(

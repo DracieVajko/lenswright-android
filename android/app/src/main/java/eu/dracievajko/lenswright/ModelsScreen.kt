@@ -41,11 +41,9 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
     private val open = HashSet<String>()
     private var ticker: Job? = null
     private var loading: Job? = null
-    private var importName = ""
-    private var importKind = "custom"
 
-    private val pick = app.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) import(Picked.of(app, uri))
+    private val pick = app.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) import(uris.map { Picked.of(app, it) })
     }
 
     init { id<View>(R.id.btnAddModel).setOnClickListener { showAdd() } }
@@ -64,12 +62,10 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
 
     override fun save(out: Bundle) {
         out.putStringArrayList("models_open", ArrayList(open))
-        out.putStringArray("models_import", arrayOf(importName, importKind))
     }
 
     override fun restore(state: Bundle) {
         open += state.getStringArrayList("models_open").orEmpty()
-        state.getStringArray("models_import")?.let { importName = it[0]; importKind = it[1] }
     }
 
     // --------------------------------------------------------------- list
@@ -278,56 +274,84 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
     // ---------------------------------------------------------------- add
 
     private fun showAdd() {
+        app.dialog(s(R.string.btn_add_model))
+            .setItems(arrayOf(s(R.string.find_hugging_face), s(R.string.find_github), s(R.string.model_from_phone), s(R.string.model_url))) { _, which ->
+                when (which) {
+                    0 -> ModelFinder(app, "Hugging Face", ModelSources.Site.HUGGING_FACE, ::confirm).show()
+                    1 -> ModelFinder(app, "GitHub", ModelSources.Site.GITHUB, ::confirm).show()
+                    2 -> { toast(R.string.import_all_files); app.launchPicker(pick, arrayOf("*/*")) }
+                    else -> ask(s(R.string.add_model_hint), "", "custom", link = true) { name, kind, url -> app.downloader.addCustom(name, kind, url) }
+                }
+            }
+            .setNegativeButton(R.string.action_cancel, null).show()
+    }
+
+    /** A model found on the internet: show what will be downloaded before it starts. */
+    private fun confirm(model: ModelBundle) =
+        ask(s(R.string.model_confirm, Format.size(model.size), model.files.joinToString(", ") { it.name }), model.name, model.kind) { name, kind, _ ->
+            app.downloader.addCustom(name, kind, model.files.map { ModelFile(it.name, it.url, it.size / 1_000_000, it.sha256) })
+        }
+
+    /** Name and purpose of a new model. [add] may refuse; the dialog then stays open. */
+    private fun ask(hint: String, name: String, kind: String, link: Boolean = false, add: (String, String, String) -> Unit) {
         val view = inflater.inflate(R.layout.dialog_add_model, null)
+        val nameLayout = view.findViewById<TextInputLayout>(R.id.addModelNameLayout)
         val nameField = view.findViewById<EditText>(R.id.addModelName)
         val urlField = view.findViewById<EditText>(R.id.addModelUrl)
         val urlLayout = view.findViewById<TextInputLayout>(R.id.addModelUrlLayout)
-        val kind = view.findViewById<Spinner>(R.id.addModelKind)
-        kind.options((ModelCatalog.kinds.filter { it != "les" }).map { SpinnerItem(it, kindName(it)) }, "custom")
+        val kinds = view.findViewById<Spinner>(R.id.addModelKind)
+        view.findViewById<TextView>(R.id.addModelHint).text = hint
+        nameField.setText(name)
+        urlLayout.isVisible = link
+        // Only what the engines of this app accept from outside its own list.
+        kinds.options(listOf("vlm", "image", "audio", "tts", "upscale", "custom").map { SpinnerItem(it, kindName(it)) }, kind)
         val dialog = app.dialog(s(R.string.btn_add_model)).setView(view)
-            .setPositiveButton(R.string.action_download, null)
-            .setNeutralButton(R.string.model_from_phone) { _, _ ->
-                importName = nameField.text.toString().trim()
-                importKind = kind.choice
-                app.launchPicker(pick, arrayOf("*/*"))
-            }
+            .setPositiveButton(R.string.action_add, null)
             .setNegativeButton(R.string.action_cancel, null)
             .create()
         dialog.setOnShowListener {
             // Stay open on a mistake, so nothing typed is lost.
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val url = urlField.text.toString().trim()
-                val name = nameField.text.toString().trim()
+                val chosen = nameField.text.toString().trim()
                     .ifBlank { url.substringAfterLast('/').substringBefore('?').substringBeforeLast('.') }
-                if (!ResumableDownload.isAllowedSource(url)) { urlLayout.error = s(R.string.error_model_url); return@setOnClickListener }
+                if (link && !ResumableDownload.isAllowedSource(url)) { urlLayout.error = s(R.string.error_model_url); return@setOnClickListener }
                 try {
-                    app.downloader.addCustom(name, kind.choice, url)
-                    open += kind.choice
+                    add(chosen, kinds.choice, url)
+                    open += kinds.choice
                     dialog.dismiss()
                     render()
                 } catch (e: Exception) {
-                    urlLayout.error = e.message
+                    (if (link) urlLayout else nameLayout).error = e.message
                 }
             }
         }
         dialog.show()
     }
 
-    private fun import(file: Picked) {
+    private fun import(files: List<Picked>) {
+        val sizes = files.map { RemoteFile(it.name, "", Files.size(app, it.uri)) }
+        // The app knows from the names what most files are; the user may correct it.
+        val guess = ModelFiles.choices(sizes, files.first().name).firstOrNull()
+        val hint = s(R.string.import_confirm, files.joinToString(", ") { it.name }, Format.size(sizes.sumOf { it.size }))
+        ask(hint, guess?.name ?: files.first().name.substringBeforeLast('.'), guess?.kind ?: "custom") { name, kind, _ ->
+            ModelDownloader.spaceRefusal(sizes.sumOf { it.size } * 2 + (512L shl 20), app.downloader.modelsDir().usableSpace)
+                ?.let { throw java.io.IOException(it) }
+            copy(name, kind, files)
+        }
+    }
+
+    private fun copy(name: String, kind: String, files: List<Picked>) {
         app.lifecycleScope.launch {
             toast(R.string.model_importing)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val input = app.contentResolver.openInputStream(file.uri) ?: throw java.io.IOException(s(R.string.error_read_file))
-                    input.use {
-                        app.downloader.importLocalStream(
-                            name = importName.ifBlank { file.name.substringBeforeLast('.') }, kind = importKind,
-                            engine = LocalImportPlan.engineFor(importKind, file.name), fileName = file.name,
-                            input = it, declaredBytes = Files.size(app, file.uri))
-                    }
+                    app.downloader.importLocalFiles(name, kind, LocalImportPlan.engineFor(kind, files.first().name), files.map { file ->
+                        file.name to { app.contentResolver.openInputStream(file.uri) ?: throw java.io.IOException(s(R.string.error_read_file)) }
+                    })
                 }
             }
-            result.onSuccess { open += it.kind; app.toast(s(R.string.model_imported, it.title)) }
+            result.onSuccess { app.toast(s(R.string.model_imported, it.title)) }
                 .onFailure { app.toast(s(R.string.error_with_reason, it.message.orEmpty())) }
             app.modelsChanged()
         }

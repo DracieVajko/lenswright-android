@@ -41,13 +41,22 @@ class ModelCatalogNewAssetsTest {
     fun ocrSpeechAndUpscaylFilesCannotChangeUpstreamUnnoticed() {
         val upscaylCommit = Regex("raw\\.githubusercontent\\.com/upscayl/upscayl/[0-9a-f]{40}/")
         val assets = ModelCatalog.assets.filter {
-            it.id.startsWith("pp-ocrv5") || it.id.startsWith("upscayl-") || it.kind == "tts"
+            it.id.startsWith("pp-ocr") || it.id.startsWith("upscayl-") || it.kind == "tts"
         }
-        assertEquals(12, assets.size)
+        assertEquals(16, assets.size)
         for (file in assets.flatMap { it.files }) {
             val pinned = file.sha256.length == 64 || upscaylCommit.containsMatchIn(file.url)
             assertTrue("${file.url} is not pinned", pinned)
         }
+    }
+
+    @Test
+    fun modelsAddedWithACommitArePinned() {
+        val pinned = Regex("huggingface\\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/")
+        val files = ModelCatalog.assets.flatMap { it.files }.filter { pinned.containsMatchIn(it.url) }
+        assertTrue(files.size >= 25)
+        for (file in files) assertEquals(file.url, 64, file.sha256.length)
+        for (asset in ModelCatalog.assets) assertEquals(asset.id, asset.files.size, asset.files.map { it.path }.toSet().size)
     }
 
     @Test

@@ -56,6 +56,7 @@ import kotlinx.serialization.json.JsonArray as KxJsonArray
 import kotlinx.serialization.json.JsonObject as KxJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -2087,16 +2088,12 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 val seeds = GenerateMath.seeds(baseSeed, req.n)
                 // A GGUF/safetensors checkpoint is a stable-diffusion.cpp model,
                 // not an ONNX LCM bundle. It used to be listed but unusable.
-                val asset = downloader.findAsset(modelId)
                 val sdWeights = modelDir.walkTopDown().firstOrNull { file ->
                     file.isFile && listOf(".gguf", ".safetensors", ".ckpt", ".pt")
                         .any { file.name.endsWith(it, ignoreCase = true) }
                 }
-                val sdEngineAsset = asset?.engine?.let { engine ->
-                    engine.contains("stable-diffusion", ignoreCase = true) ||
-                        engine.equals("sd.cpp", ignoreCase = true)
-                } == true
-                val useSd = sdWeights != null && sdEngineAsset && SdEngine.binary(ctx) != null
+                val useSd = sdWeights != null && SdEngine.binary(ctx) != null
+                val sdSteps = (req.steps ?: if (sdWeights?.let { SdArgs.isFast(it) } == true) 4 else 20).coerceIn(1, 50)
                 // Serialize the heavy path: init + UNet steps.
                 progressStart(rid, req.n)
                 val generated = try {
@@ -2104,13 +2101,15 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     if (useSd) {
                         val out = java.io.File(ctx.cacheDir, "sd-$rid.png")
                         val images = ArrayList<String>(req.n)
-                        val sdSteps = (req.steps ?: 20).coerceIn(1, 50)
+                        EngineRelease.releaseAll()
+                        requireThermal(ctx)
+                        requireMemory(sdWeights!!.length() / 1_000_000 + 700, "stable-diffusion.cpp")
                         val cfg = req.guidance.coerceIn(1.0f, 20.0f)
                         for (i in 0 until req.n) {
                             val result = SdEngine.run(
                                 ctx,
                                 SdArgs.txt2img(
-                                    model = sdWeights!!,
+                                    model = sdWeights,
                                     prompt = req.prompt,
                                     negative = req.negative_prompt,
                                     out = out,
@@ -2119,6 +2118,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                                     steps = sdSteps,
                                     cfgScale = cfg,
                                     seed = seeds[i],
+                                    threads = HardwareProfile.optimalThreads(ctx),
                                 ),
                             )
                             if (result == null || result.exitCode != 0 || !out.isFile) {
@@ -2175,7 +2175,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 val (actualSize, images, engineName) = generated
                 val elapsed = (System.currentTimeMillis() - startedAt) / 1000.0
                 val perImage = elapsed / req.n
-                val actualSteps = if (useSd) (req.steps ?: 20).coerceIn(1, 50) else steps
+                val actualSteps = if (useSd) sdSteps else steps
                 call.respond(
                     jsonOf(
                         "created" to System.currentTimeMillis() / 1000,
@@ -2515,7 +2515,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     call.respond(HttpStatusCode.BadRequest, jsonOf("error" to "scale must be 2..4"))
                     return@post
                 }
-                val modelId = req.model.ifBlank { "realesrgan-x4plus-ncnn" }
+                val modelId = req.model.ifBlank { installedOr("upscale", "realesrgan-x4plus-ncnn") }
                 switchTo("upscale", modelId)
                 lastHeavyUse = System.currentTimeMillis()
                 this@ApiServer.requireModelReady(modelId)
@@ -2592,7 +2592,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     call.respond(HttpStatusCode.BadRequest, jsonOf("error" to "image required (base64)"))
                     return@post
                 }
-                val modelId = if (req.model.isEmpty()) ColorizeEngine.DEFAULT_MODEL else req.model
+                val modelId = req.model.ifBlank { installedOr("colorize", ColorizeEngine.DEFAULT_MODEL) }
                 this@ApiServer.requireModelReady(modelId)
                 switchTo("colorize", modelId)
                 lastHeavyUse = System.currentTimeMillis()
@@ -2635,9 +2635,10 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     call.respond(HttpStatusCode.BadRequest, jsonOf("error" to "image required (base64)"))
                     return@post
                 }
-                switchTo("vlm", req.model)
+                val modelId = visionModel(req.model)
+                TextChat.release()
+                switchTo("vlm", modelId)
                 lastHeavyUse = System.currentTimeMillis()
-                val modelId = "smolvlm2-500m-gguf"
                 requireModelReady(modelId)
                 val rid = req.request_id.ifEmpty { UUID.randomUUID().toString() }
                 val src = decodeB64Image(req.image)
@@ -2665,7 +2666,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                         if (!reply.ok) {
                             throw ModelWillNotLoadError("VLM worker failed: ${reply.error}", -1, -1)
                         }
-                        reply.text
+                        LocalLlmEngine.splitThinking(reply.text).second
                     }
                 } finally {
                     imageFile.delete()
@@ -2678,6 +2679,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     "elapsed" to elapsed,
                     "request_id" to rid,
                     "engine" to "smolvlm-llama",
+                    "model" to modelId,
                 ))
             }
             post("/v1/images/ocr") {
@@ -2747,7 +2749,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 /** Which engine family handles this model. */
                 fun engineFor(model: String): String = when {
                     model == XiaomiOcrEngine.MODEL_ID -> "litertlm"
-                    model.startsWith("pp-ocrv") -> "paddleocr-onnx"
+                    model.startsWith("pp-ocr") -> "paddleocr-onnx"
                     else -> "unknown"
                 }
 
@@ -2756,8 +2758,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     call.respond(HttpStatusCode.ServiceUnavailable, jsonOf(
                         "error" to "model not available on Android",
                         "detail" to "$modelParam is not wired into the Android OCR engine list. " +
-                            "Available: ${XiaomiOcrEngine.MODEL_ID}, pp-ocrv5-latin, " +
-                            "pp-ocrv5-cyrillic, pp-ocrv5-ch.",
+                            "Available: " + ModelCatalog.forKind("ocr").joinToString { it.id } + ".",
                     ))
                     return@post
                 }
@@ -2822,7 +2823,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                             else -> {
                                 throw ModelWillNotLoadError(
                                     "$modelParam engine ($engine) is not bundled on Android yet. " +
-                                        "Install ${XiaomiOcrEngine.MODEL_ID} or a pp-ocrv5-* model instead.", -1, -1)
+                                        "Install ${XiaomiOcrEngine.MODEL_ID} or a pp-ocr* model instead.", -1, -1)
                             }
                         }
                     }
@@ -3036,18 +3037,21 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
 
                 var prompt = ""
                 var imageB64 = ""
+                val turns = ArrayList<LlmTurn>()
                 for (m in messages) {
                     val msg = m.jsonObject
                     val role = msg["role"]?.jsonPrimitive?.contentOrNull ?: "user"
                     val content = msg["content"] ?: continue
                     if (content is kotlinx.serialization.json.JsonPrimitive) {
                         if (role != "assistant") prompt = content.contentOrNull ?: prompt
+                        content.contentOrNull?.let { turns.add(LlmTurn(role, it)) }
                     } else if (content is KxJsonArray) {
                         for (part in content) {
                             val obj = part as? KxJsonObject ?: continue
                             val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: ""
                             if (type == "text") {
                                 prompt = obj["text"]?.jsonPrimitive?.contentOrNull ?: prompt
+                                obj["text"]?.jsonPrimitive?.contentOrNull?.let { turns.add(LlmTurn(role, it)) }
                             } else if (type == "image_url") {
                                 val iu = obj["image_url"] ?: continue
                                 val url = (iu as? KxJsonObject)?.get("url")?.jsonPrimitive?.contentOrNull
@@ -3060,47 +3064,63 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                         }
                     }
                 }
-                if (imageB64.isEmpty()) {
-                    call.respond(HttpStatusCode.BadRequest, jsonOf(
-                        "error" to "missing image: on-device chat needs an image_url data: URL (SmolVLM is a VLM)"))
-                    return@post
-                }
-                val src = decodeB64Image(imageB64)
-                if (src == null) {
-                    call.respond(HttpStatusCode.BadRequest, jsonOf("error" to "invalid image base64"))
-                    return@post
-                }
-                switchTo("vlm", model)
-                lastHeavyUse = System.currentTimeMillis()
-                if (!SmolVlmEngine.nativeAvailable) {
-                    call.respond(HttpStatusCode.ServiceUnavailable, jsonOf(
-                        "error" to "will not load",
-                        "detail" to "VLM runtime (libsmolvlm_jni.so / llama.cpp mtmd) is not bundled in this build"))
-                    return@post
-                }
-                requireModelReady("smolvlm2-500m-gguf")
+                val visionId = visionModel(model)
                 val ctx = appContext ?: run {
                     call.respond(HttpStatusCode.InternalServerError, jsonOf("error" to "no app context"))
                     return@post
                 }
                 val t0 = System.currentTimeMillis()
-                val imageFile = File(ctx.cacheDir, "vlm_${System.nanoTime()}.png")
-                java.io.FileOutputStream(imageFile).use {
-                    src.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
-                }
-                src.recycle()
-                val answer = try {
-                    withContext(heavyDispatcher) {
-                        val reply = NativeWorkerClient.caption(
-                            ctx, imageFile, downloader.modelDir("smolvlm2-500m-gguf"),
-                            prompt.ifEmpty { "Describe the image in detail." }, maxTokens)
-                        if (!reply.ok) {
-                            throw ModelWillNotLoadError("VLM worker failed: ${reply.error}", -1, -1)
-                        }
-                        reply.text
+                val answer = if (imageB64.isEmpty()) {
+                    if (prompt.isBlank()) {
+                        call.respond(HttpStatusCode.BadRequest, jsonOf("error" to "the last user message is empty"))
+                        return@post
                     }
-                } finally {
-                    imageFile.delete()
+                    requireModelReady(visionId)
+                    switchTo("vlm", visionId)
+                    lastHeavyUse = System.currentTimeMillis()
+                    val temperature = root["temperature"]?.jsonPrimitive?.doubleOrNull
+                    val reply = try {
+                        withContext(heavyDispatcher) {
+                            TextChat.reply(ctx, downloader.modelDir(visionId), turns, maxTokens, temperature)
+                        }
+                    } catch (e: java.io.IOException) {
+                        throw ModelWillNotLoadError("text generation failed: ${e.message}", -1, -1)
+                    }
+                    reply.text
+                } else {
+                    val src = decodeB64Image(imageB64)
+                    if (src == null) {
+                        call.respond(HttpStatusCode.BadRequest, jsonOf("error" to "invalid image base64"))
+                        return@post
+                    }
+                    TextChat.release()
+                    switchTo("vlm", visionId)
+                    lastHeavyUse = System.currentTimeMillis()
+                    if (!SmolVlmEngine.nativeAvailable) {
+                        call.respond(HttpStatusCode.ServiceUnavailable, jsonOf(
+                            "error" to "will not load",
+                            "detail" to "VLM runtime (libsmolvlm_jni.so / llama.cpp mtmd) is not bundled in this build"))
+                        return@post
+                    }
+                    requireModelReady(visionId)
+                    val imageFile = File(ctx.cacheDir, "vlm_${System.nanoTime()}.png")
+                    java.io.FileOutputStream(imageFile).use {
+                        src.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                    }
+                    src.recycle()
+                    try {
+                        withContext(heavyDispatcher) {
+                            val reply = NativeWorkerClient.caption(
+                                ctx, imageFile, downloader.modelDir(visionId),
+                                prompt.ifEmpty { "Describe the image in detail." }, maxTokens)
+                            if (!reply.ok) {
+                                throw ModelWillNotLoadError("VLM worker failed: ${reply.error}", -1, -1)
+                            }
+                            LocalLlmEngine.splitThinking(reply.text).second
+                        }
+                    } finally {
+                        imageFile.delete()
+                    }
                 }
                 val chatId = "chatcmpl-" + UUID.randomUUID().toString().replace("-", "").take(12)
                 val created = System.currentTimeMillis() / 1000
@@ -3110,7 +3130,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     val gson = com.google.gson.Gson()
                     val first = mapOf(
                         "id" to chatId, "object" to "chat.completion.chunk",
-                        "created" to created, "model" to "smolvlm2-500m-gguf",
+                        "created" to created, "model" to visionId,
                         "choices" to listOf(mapOf(
                             "index" to 0,
                             "delta" to mapOf("role" to "assistant", "content" to answer),
@@ -3118,7 +3138,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     )
                     val last = mapOf(
                         "id" to chatId, "object" to "chat.completion.chunk",
-                        "created" to created, "model" to "smolvlm2-500m-gguf",
+                        "created" to created, "model" to visionId,
                         "choices" to listOf(mapOf(
                             "index" to 0, "delta" to emptyMap<String, Any>(),
                             "finish_reason" to "stop")),
@@ -3133,7 +3153,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                         "id" to chatId,
                         "object" to "chat.completion",
                         "created" to created,
-                        "model" to "smolvlm2-500m-gguf",
+                        "model" to visionId,
                         "choices" to listOf(
                             mapOf(
                                 "index" to 0,
@@ -3426,29 +3446,27 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
     // ---------- neural TTS (sherpa-onnx: Supertonic 3 / ZipVoice clone) ----------
 
     private fun installedTtsModels(): List<Pair<ModelAsset, File>> =
-        ModelCatalog.forKind("tts")
+        downloader.allAssets().filter { it.kind == "tts" }
             .filter { downloader.isReady(it.id) }
             .map { it to downloader.modelDir(it.id) }
 
     private fun findTtsModel(id: String): Pair<ModelAsset, File>? =
-        ModelCatalog.forKind("tts").firstOrNull { it.id == id }
-            ?.takeIf { downloader.isReady(it.id) }
+        downloader.findAsset(id)
+            ?.takeIf { it.kind == "tts" && downloader.isReady(it.id) }
             ?.let { it to downloader.modelDir(it.id) }
 
     private fun neuralTtsVoices(): List<Map<String, Any?>> {
         val out = ArrayList<Map<String, Any?>>()
         for ((asset, dir) in installedTtsModels()) {
-            if (SherpaTtsEngine.modelKind(dir) == "supertonic") {
-                SherpaTtsEngine.SUPERTONIC_VOICE_NAMES.forEachIndexed { sid, name ->
-                    out.add(mapOf(
-                        "id" to "${asset.id}:$sid",
-                        "name" to "Supertonic · $name",
-                        "language" to "multi",
-                        "source" to "neural",
-                        "model" to asset.id,
-                        "sid" to sid,
-                    ))
-                }
+            for (voice in SherpaTtsEngine.voices(dir, asset.title)) {
+                out.add(mapOf(
+                    "id" to "${asset.id}:${voice.sid}",
+                    "name" to voice.name,
+                    "language" to voice.language,
+                    "source" to "neural",
+                    "model" to asset.id,
+                    "sid" to voice.sid,
+                ))
             }
         }
         return out
@@ -3507,7 +3525,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             if (modelParam.isNotBlank()) {
                 val m = modelParam.trim()
                 val head = m.substringBefore(":")
-                if (m.contains(":") && ModelCatalog.forKind("tts").any { it.id == head }) {
+                if (m.contains(":") && downloader.findAsset(head)?.kind == "tts") {
                     neuralId = head
                     sid = m.substringAfter(":").toIntOrNull() ?: sid
                 } else {
@@ -3517,7 +3535,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             } else {
                 val v = voice.trim()
                 val head = v.substringBefore(":")
-                if (v.contains(":") && ModelCatalog.forKind("tts").any { it.id == head }) {
+                if (v.contains(":") && downloader.findAsset(head)?.kind == "tts") {
                     neuralId = head
                     sid = v.substringAfter(":").toIntOrNull() ?: 0
                 } else if (profile != null && profile.source == "cloned") {
@@ -3534,6 +3552,10 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             if (neuralId.isEmpty() && profile == null) {
                 if (findTtsModel("supertonic-3-tts") != null && language in SherpaTtsEngine.SUPERTONIC_LANGS) {
                     neuralId = "supertonic-3-tts"
+                } else {
+                    neuralId = installedTtsModels().firstOrNull { (_, dir) ->
+                        SherpaTtsEngine.modelKind(dir) == "vits" && SherpaTtsEngine.vitsLanguage(dir) == language
+                    }?.first?.id.orEmpty()
                 }
             }
         }
@@ -4466,7 +4488,8 @@ switchTo("audio", effectiveModel) // 503 loading while switching image→audio
 
         // Qwen3-ASR runs through the bundled llama.cpp-omni mtmd audio
         // projector instead of whisper.cpp.
-        if (effectiveModel.lowercase().startsWith("qwen3-asr")) {
+        val modelFolder = downloader.modelDir(effectiveModel)
+        if (MiniCpmEngine.findModelFiles(modelFolder) != null) {
             val ctx = appContext
             if (ctx == null) {
                 call.respond(HttpStatusCode.InternalServerError, jsonOf("error" to "no app context"))
@@ -4481,26 +4504,8 @@ switchTo("audio", effectiveModel) // 503 loading while switching image→audio
                 return
             }
             val dir = File(downloader.modelsDir(), effectiveModel)
-            val wav = File(ctx.cacheDir, "qwen-asr-${System.nanoTime()}.wav")
-            try {
-                wav.writeBytes(PcmWav.wav16k(pcmFloats))
-                val context = when {
-                    seconds <= 300 -> 8192
-                    seconds <= 600 -> 16384
-                    else -> 32768
-                }
-                val result = withContext(Dispatchers.Default) {
-                    MiniCpmEngine.generate(
-                        ctx, dir,
-                        prompt = "Transcribe the audio.",
-                        maxTokens = 1024,
-                        slots = 0,
-                        context = context,
-                        threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6),
-                        temperature = 0f,
-                        audio = wav,
-                    )
-                }
+            run {
+                val result = withContext(Dispatchers.Default) { MiniCpmEngine.transcribe(ctx, dir, pcmFloats) }
                 if (!result.ok) {
                     call.respond(HttpStatusCode.ServiceUnavailable, jsonOf(
                         "error" to "qwen3-asr failed",
@@ -4550,8 +4555,6 @@ switchTo("audio", effectiveModel) // 503 loading while switching image→audio
                         "warnings" to emptyList<String>(),
                     ))
                 }
-            } finally {
-                wav.delete()
             }
             return
         }
@@ -4559,9 +4562,19 @@ switchTo("audio", effectiveModel) // 503 loading while switching image→audio
         val texts = mutableListOf<String>()
         val cues = mutableListOf<Triple<Double, Double, String>>()
         var chunkOffset = 0.0
+        val sherpa = SherpaAsrEngine.files(modelFolder) != null
         for ((idx, chunk) in chunks.withIndex()) {
             android.util.Log.i("ApiServer", "transcribing chunk ${idx + 1}/${chunks.size} (${chunk.size / 16000}s)")
-            if (wantSubs) {
+            if (sherpa) {
+                val found = try {
+                    withContext(heavyDispatcher) { SherpaAsrEngine.transcribe(modelFolder, chunk, chunkOffset) }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    throw ModelWillNotLoadError("transcription failed: ${e.message}", -1, -1)
+                }
+                cues.addAll(found)
+                texts.add(found.joinToString(" ") { it.third })
+            } else if (wantSubs) {
                 val raw = WhisperLib.transcribeSegments(
                     modelFile = modelFile,
                     samples = chunk,
@@ -4673,7 +4686,8 @@ switchTo("audio", effectiveModel) // 503 loading while switching image→audio
         }
         if (prev == "vlm" && kind != "vlm") {
             EngineRelease.releaseVlm()
-            }
+            TextChat.release()
+        }
         // Image stays resident for the common generate -> inpaint flow and is
         // freed as soon as another heavy engine needs the RAM. Audio was missing
         // here: LCM (~2-3 GB) plus whisper made the system kill the process with
@@ -4705,6 +4719,7 @@ switchTo("audio", effectiveModel) // 503 loading while switching image→audio
             EngineRelease.releaseUpscalers()
         }
         if (prev == "vlm" && SmolVlmEngine.isReady()) EngineRelease.releaseVlm()
+        TextChat.release()
         if (prev == "image") EngineRelease.releaseLcm()
         EngineRelease.releaseColorize()
         manager.unload("ocr")
@@ -4805,6 +4820,22 @@ switchTo("audio", effectiveModel) // 503 loading while switching image→audio
             .filter { it.runsOnDevice && downloader.isReady(it.id) }
         return (installed.firstOrNull { it.id == "lcm-sd15-onnx" } ?: installed.firstOrNull())?.id
             ?: "lcm-sd15-onnx"
+    }
+
+    /** [preferred] when it is installed, otherwise another installed model of the same kind. */
+    private fun installedOr(kind: String, preferred: String): String =
+        if (downloader.isReady(preferred)) preferred
+        else downloader.allAssets().firstOrNull { it.kind == kind && downloader.isReady(it.id) }?.id ?: preferred
+
+    /** The wanted model for describing pictures, or the first installed one that can see. */
+    private fun visionModel(wanted: String): String {
+        if (downloader.findAsset(wanted) != null) return wanted
+        val default = "smolvlm2-500m-gguf"
+        if (downloader.isReady(default)) return default
+        return downloader.allAssets().firstOrNull {
+            it.kind in setOf("vlm", "les") && downloader.isReady(it.id) &&
+                MiniCpmEngine.findModelFiles(downloader.modelDir(it.id)) != null
+        }?.id ?: default
     }
 
     private fun requireModelReady(assetId: String) {

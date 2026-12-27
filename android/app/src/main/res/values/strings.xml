@@ -6,7 +6,9 @@
     <string name="access_lan">On, with a code: %s</string>
     <string name="access_lan_no_wifi">On, with a code. The phone is not on Wi-Fi now.</string>
     <string name="access_private">Off: only this phone</string>
+    <string name="action_add">Add</string>
     <string name="action_add_task">Add a task</string>
+    <string name="action_back">Back</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_clear">Clear</string>
     <string name="action_close">Close</string>
@@ -20,7 +22,8 @@
     <string name="action_restart">Restart</string>
     <string name="action_retry">Try again</string>
     <string name="action_save">Save</string>
-    <string name="add_model_hint">Use a direct https link to one model file, or pick a file that is already in the phone. Use only files you trust.</string>
+    <string name="action_search">Search</string>
+    <string name="add_model_hint">Use a direct https link to one model file. Use only files you trust.</string>
     <string name="add_styles">Styles</string>
     <string name="app_name" translatable="false">Lenswright</string>
     <string name="aspect_custom">Custom</string>
@@ -30,7 +33,7 @@
     <string name="aspect_tall">Tall 9 : 16</string>
     <string name="aspect_wide">Wide 16 : 9</string>
     <string name="btn_add">Add</string>
-    <string name="btn_add_model">Add a model by address</string>
+    <string name="btn_add_model">Add your own model</string>
     <string name="btn_analyze">Process video</string>
     <string name="btn_cancel_job">Stop</string>
     <string name="btn_caption">Describe picture</string>
@@ -185,6 +188,15 @@
     <string name="filter_images">Pictures</string>
     <string name="filter_text">Text</string>
     <string name="filter_video">Video</string>
+    <string name="find_file">Choose a version. Q4 is smaller and faster, Q8 is more accurate.</string>
+    <string name="find_filter">Filter by name</string>
+    <string name="find_github">Search on GitHub</string>
+    <string name="find_hugging_face">Search on Hugging Face</string>
+    <string name="find_no_files">There is no file here that this app can run.</string>
+    <string name="find_nothing">Nothing found. Try another name.</string>
+    <string name="find_repo">Choose where the model is from. The most popular are first.</string>
+    <string name="find_searching">Searching…</string>
+    <string name="find_words">Name of the model or a link</string>
     <string name="format_both">Text and data (TXT + JSON)</string>
     <string name="format_json">Data (JSON)</string>
     <string name="format_md">Markdown (MD)</string>
@@ -200,6 +212,8 @@
     <string name="home_first_text">The app contains no AI models. Pick one for the thing you want to do; it then works without the internet.</string>
     <string name="home_first_title">Start here: download a model</string>
     <string name="home_what">What would you like to do?</string>
+    <string name="import_all_files">If the model has several files, choose all of them at once.</string>
+    <string name="import_confirm">%1$s (%2$s) will be copied into the app. Check what the model is for.</string>
     <string name="kind_audio">Speech to text</string>
     <string name="kind_colorize">Colour and cut-outs</string>
     <string name="kind_custom">My models</string>
@@ -259,12 +273,14 @@
     <string name="mode_moe">Only the needed parts (MoE)</string>
     <string name="mode_remote">Only in the PC</string>
     <string name="model_big">Large for this phone (%s of memory). It may be slow or fail.</string>
+    <string name="model_choose">Which model should be used?</string>
+    <string name="model_confirm">%1$s will be downloaded: %2$s. This app has not tested this model. Use only sources you trust.</string>
     <string name="model_delete_message">This frees %s.</string>
     <string name="model_delete_title">Delete %s?</string>
     <string name="model_downloading">%1$d %% · %2$s of %3$s</string>
     <string name="model_experimental">Needs an engine that this app does not contain yet.</string>
     <string name="model_failed">The download failed: %s</string>
-    <string name="model_from_phone">From the phone</string>
+    <string name="model_from_phone">File in the phone (Downloads)</string>
     <string name="model_imported">Added: %s</string>
     <string name="model_importing">Copying the model. Keep the app open.</string>
     <string name="model_installed">Installed · %s</string>

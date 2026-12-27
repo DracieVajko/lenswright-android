@@ -42,7 +42,12 @@ object LocalImportPlan {
                 else -> "stable-diffusion.cpp"
             }
             "upscale", "upscaling_restoration" -> "vulkan-ncnn"
-            "audio", "transcription" -> "whisper.cpp"
+            "audio", "transcription" -> when (ext) {
+                "gguf" -> "llama.cpp-omni"
+                "onnx", "bz2" -> "sherpa-onnx-asr"
+                else -> "whisper.cpp"
+            }
+            "tts" -> "sherpa-onnx-tts"
             "ocr" -> "litertlm"
             "vlm", "vision_language" -> "llama.cpp"
             "colorize", "colorization" -> "onnxruntime"
