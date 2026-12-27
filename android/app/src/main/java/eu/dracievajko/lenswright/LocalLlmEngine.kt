@@ -377,6 +377,8 @@ object LocalLlmEngine {
         if (end >= 0) {
             return raw.substring(0, end).trim() to raw.substring(end + "</think>".length).trim()
         }
+        // The limit of tokens ended the answer while the model was still thinking.
+        if (raw.trimStart().startsWith("<think>")) return raw.trimStart().removePrefix("<think>").trim() to ""
         return "" to raw.trim()
     }
 }

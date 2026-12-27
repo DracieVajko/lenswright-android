@@ -182,6 +182,9 @@ Java_eu_dracievajko_lenswright_SmolVlmEngine_llamaGenerateCaption(
         if (n > 0 && n <= static_cast<int32_t>(buf.size())) {
             text.assign(buf.data(), static_cast<size_t>(n));
             templated = true;
+            // Reasoning models would spend the whole answer thinking about the
+            // picture. An empty block is how their templates turn that off.
+            if (strstr(tmpl, "<think>") != nullptr) text += "<think>\n\n</think>\n\n";
         }
     }
     if (!templated) {

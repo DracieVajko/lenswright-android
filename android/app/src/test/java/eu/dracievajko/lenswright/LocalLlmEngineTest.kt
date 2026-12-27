@@ -24,6 +24,7 @@ class LocalLlmEngineTest {
 
     @Test
     fun leavesAPlainAnswerAlone() {
+        assertEquals("still busy" to "", LocalLlmEngine.splitThinking("<think>\nstill busy"))
         val (thinking, answer) = LocalLlmEngine.splitThinking("Just an answer.")
         assertEquals("", thinking)
         assertEquals("Just an answer.", answer)

@@ -22,6 +22,8 @@ object TextChat {
         val sampling = settings.sampling.copy(
             maxTokens = maxTokens,
             temperature = temperature ?: settings.sampling.temperature,
+            // The API returns only the answer; thinking would use up max_tokens unseen.
+            thinking = false,
         )
         return LocalLlmEngine.chat(turns, sampling, onToken = {}) ?: throw IOException("the answer was cancelled")
     }
