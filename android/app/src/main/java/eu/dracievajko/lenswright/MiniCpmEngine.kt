@@ -107,11 +107,14 @@ object MiniCpmEngine {
                 threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6),
                 temperature = 0f,
                 audio = wav,
-            )
+            ).let { it.copy(text = transcript(it.text)) }
         } finally {
             wav.delete()
         }
     }
+
+    /** Qwen3-ASR starts its answer with "language English<asr_text>". */
+    internal fun transcript(raw: String): String = raw.substringAfter("<asr_text>").removeSuffix("</asr_text>").trim()
 
     @Synchronized
     fun generate(

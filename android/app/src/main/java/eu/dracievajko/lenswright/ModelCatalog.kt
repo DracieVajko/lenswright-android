@@ -142,8 +142,7 @@ object ModelCatalog {
                 ModelFile("mmproj-Qwen3-ASR-0.6B-BF16.gguf",
                     "https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/resolve/main/mmproj-Qwen3-ASR-0.6B-BF16.gguf", 361),
             ),
-            note = "52 languages/dialects. Smallest Qwen3-ASR. The Q8 text decoder saves RAM; the BF16 audio projector is the quality reference.",
-            runtimeAvailable = false,
+            note = "Smallest Qwen3-ASR, exact in English. It took Slovak for Polish in our test: use Parakeet or Whisper for Slovak.",
         ),
         ModelAsset(
             id = "qwen3-asr-0.6b", kind = "audio", engine = "llama.cpp-omni",

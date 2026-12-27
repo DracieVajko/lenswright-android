@@ -8,7 +8,7 @@
   a link. The app shows only what it can run and which files belong together.
 - New models: Parakeet v3 for fast speech recognition in 25 languages, PP-OCRv6,
   Whisper Small, Medium and Turbo, Kokoro voices, DreamShaper LCM and SD Turbo,
-  Qwen 3.5, Qwen3-VL, MiniCPM-V 4.6, SmolVLM2 2.2B, Gemma 4 and DDColor.
+  Qwen3-ASR, Qwen 3.5, Qwen3-VL, MiniCPM-V 4.6, SmolVLM2 2.2B, Gemma 4 and DDColor.
 - The chat of the API answers text without a picture and remembers the conversation.
 
 ### Fixed

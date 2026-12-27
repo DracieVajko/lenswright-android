@@ -49,6 +49,12 @@ class MiniCpmArgsTest {
     }
 
     @Test
+    fun `a transcript has no language mark`() {
+        assertEquals("The quick fox.", MiniCpmEngine.transcript("language English<asr_text>The quick fox."))
+        assertEquals("Hello.", MiniCpmEngine.transcript(" Hello. "))
+    }
+
+    @Test
     fun `audio is forwarded for speech models`() {
         val args = MiniCpmArgs.chat(
             File("m.gguf"), File("mmproj.gguf"), "Transcribe the audio.",
