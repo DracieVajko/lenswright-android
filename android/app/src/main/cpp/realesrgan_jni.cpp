@@ -42,6 +42,8 @@ Java_eu_dracievajko_lenswright_RealEsrganNcnnEngine_ncnnLoadNet(
     net->opt.use_fp16_packed = true;
     net->opt.use_fp16_storage = true;
     net->opt.use_fp16_arithmetic = true;
+    // Cooperative matrices give a wrong picture on Mali-G925 (vivo V2415).
+    net->opt.use_cooperative_matrix = false;
     if (net->opt.use_vulkan_compute) {
         net->set_vulkan_device(0);
     }
@@ -109,41 +111,37 @@ Java_eu_dracievajko_lenswright_RealEsrganNcnnEngine_ncnnUpscaleTile(
         return nullptr;
     }
 
-    // Range probe. On some Vulkan drivers (observed on Mali-G925, Android 16)
-    // the graph runs but emits a constant frame regardless of the input.
-    float in_min = 1e9f, in_max = -1e9f;
-    for (int c = 0; c < in.c; ++c) {
-        const float* p = in.channel(c);
-        if (p == nullptr) continue;
-        for (int i = 0; i < in.w * in.h; ++i) {
-            if (p[i] < in_min) in_min = p[i];
-            if (p[i] > in_max) in_max = p[i];
-        }
-    }
-    float out_min = 1e9f, out_max = -1e9f;
-    for (int c = 0; c < out.c; ++c) {
-        const float* p = out.channel(c);
-        if (p == nullptr) continue;
-        for (int i = 0; i < out.w * out.h; ++i) {
-            if (p[i] < out_min) out_min = p[i];
-            if (p[i] > out_max) out_max = p[i];
-        }
-    }
-    if (net->opt.use_vulkan_compute) {
-        __android_log_print(ANDROID_LOG_INFO, "realesrgan_jni",
-                            "range in %.3f..%.3f out %.3f..%.3f pack=%d",
-                            in_min, in_max, out_min, out_max, out.elempack);
-    }
-    const float in_range = in_max - in_min;
-    const float out_range = out_max - out_min;
-    const bool vulkan_suspect = net->opt.use_vulkan_compute &&
-                                in_range > 0.10f && out_range < 0.25f * in_range;
-    if (vulkan_suspect) {
-        __android_log_print(ANDROID_LOG_WARN, "realesrgan_jni",
-                            "degenerate Vulkan output (in %.3f..%.3f out %.3f..%.3f); "
-                            "requesting CPU", in_min, in_max, out_min, out_max);
+    // Some GPU drivers run the graph and return a wrong picture. Shrunk back, the
+    // result has to look like the input; otherwise the caller retries on the CPU.
+    const int scale = ow / w;
+    if (scale < 1 || out.c < 3 || out.elempack != 1 || oh != h * scale) {
         return nullptr;
     }
+    double diff = 0.0;
+    for (int c = 0; c < 3; ++c) {
+        for (int y = 0; y < h; ++y) {
+            const float* pin = in.channel(c).row(y);
+            for (int x = 0; x < w; ++x) {
+                float sum = 0.f;
+                for (int dy = 0; dy < scale; ++dy) {
+                    const float* pout = out.channel(c).row(y * scale + dy);
+                    for (int dx = 0; dx < scale; ++dx) sum += pout[x * scale + dx];
+                }
+                const float d = pin[x] - sum / (scale * scale);
+                diff += d < 0.f ? -d : d;
+            }
+        }
+    }
+    diff /= 3.0 * w * h;
+    __android_log_print(ANDROID_LOG_INFO, "realesrgan_jni", "tile %dx%d vulkan=%d difference %.4f",
+                        w, h, net->opt.use_vulkan_compute, diff);
+    if (!(diff < 0.12)) {
+        return nullptr;
+    }
+
+    // The network works in 0..1, pixels are 0..255. to_pixels clamps the rest.
+    const float denorm[3] = {255.f, 255.f, 255.f};
+    out.substract_mean_normalize(nullptr, denorm);
 
     // Use ncnn's to_pixels to safely convert output to interleaved RGB bytes.
     // This handles elempack conversion internally and avoids null-pointer
