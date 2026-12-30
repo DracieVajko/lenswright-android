@@ -5,6 +5,7 @@
 Five engines (stable-diffusion.cpp, FFmpeg, llama.cpp-omni and two helpers) are
 built by hand and are not in git. The published 0.9.2 APK contains them. Each
 file must match its SHA-256 in runtime_catalog.json; one mismatch stops the build.
+Only FFmpeg is still the one from that APK: run the android/tools/build_*.ps1 scripts first.
 """
 import hashlib
 import json
@@ -27,6 +28,10 @@ def main() -> int:
     with zipfile.ZipFile(apk) as archive:
         for entry in (file for package in catalogue["packages"] for file in package["files"]):
             name = Path(entry["name"]).name
+            built = target / name
+            if built.is_file() and hashlib.sha256(built.read_bytes()).hexdigest() == entry["sha256"]:
+                print(f"{name}: already built, SHA-256 matches")
+                continue
             data = archive.read(f"lib/arm64-v8a/{name}")
             if hashlib.sha256(data).hexdigest() != entry["sha256"]:
                 print(f"ERROR: {name} does not match the runtime catalogue")

@@ -87,9 +87,12 @@ box that uses whichever MiniCPM model is installed.
 ## What is built in this repository
 
 `android/tools/build_llama_omni.ps1` clones `OpenBMB/llama.cpp-omni` at
-`a64932e`, applies the Android portability patch in
-`android/tools/patches/llama-omni-android-fnocache.patch`, builds a **static**
-`llama-mtmd-cli` with NDK 27 and strips it.
+`a64932e`, applies the patches in `android/tools/patches/` (`fnocache` for
+Android portability, `arm-bf16` for NEON code for BF16 weights), builds a
+**static** `llama-mtmd-cli` with NDK 27 and strips it. It builds two files:
+`libllamomni.so` for every arm64 phone and `libllamomni_v82.so` for processors
+with dot product and FP16. `MiniCpmEngine` chooses by `/proc/cpuinfo`.
+Run the script before a release: the 0.9.2 APK holds the older engine.
 
 Measured result:
 

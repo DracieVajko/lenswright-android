@@ -31,13 +31,22 @@ git -C $WorkDir checkout --force $Commit
 git -C $WorkDir submodule update --init --recursive --depth 1
 
 $build = Join-Path $WorkDir "build-android"
+# Without this the library contains the full path of $WorkDir (with the user name)
+# and its SHA-256 is different on every computer.
+$source = (Get-Item $WorkDir).FullName.Replace("\", "/")
+$flags = "-ffile-prefix-map=$source=."
+
+# ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES aligns the file for phones with 16 kB memory pages.
 & "$cmakeBin\cmake.exe" -S $WorkDir -B $build -G Ninja `
     -DCMAKE_MAKE_PROGRAM="$cmakeBin\ninja.exe" `
     -DCMAKE_TOOLCHAIN_FILE="$ndk\build\cmake\android.toolchain.cmake" `
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 `
+    -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON `
+    "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" `
     -DCMAKE_BUILD_TYPE=Release -DSD_OPENCL=OFF -DGGML_OPENMP=OFF `
     -DCMAKE_HAVE_LIBC_PTHREAD=1
 & "$cmakeBin\ninja.exe" -C $build sd-cli
+if ($LASTEXITCODE -ne 0) { throw "building libsd.so failed" }
 
 $strip = Join-Path $ndk "toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-strip.exe"
 New-Item -ItemType Directory -Force $OutDir | Out-Null

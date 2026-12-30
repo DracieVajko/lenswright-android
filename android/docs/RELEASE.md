@@ -48,6 +48,11 @@ the published 0.9.2 APK and compares them with the hashes in
 `runtime_catalog.json` (`scripts/restore_engines.py`). To replace one, publish it
 first and update both.
 
+The catalogue is newer than the 0.9.2 APK for every engine except FFmpeg, so the
+workflow stops at this step. Make the next release here: run the four `tools/build_*.ps1`
+scripts, then `scripts/release.sh`. After it is published, point the workflow and `APK_SHA256` in
+`restore_engines.py` to that APK.
+
 `scripts/release.sh` makes the same signed APK locally with
 `android/keystore.properties`. Before publishing, go through
 [the phone checklist](../../docs/PHONE-CHECKLIST.md).

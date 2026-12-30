@@ -16,7 +16,7 @@ object WhisperLib {
     private const val TAG = "WhisperLib"
     private var isNativeLoaded = false
     private var cachedPath: String? = null
-    private var cachedCtx: Long = 0L
+    @Volatile private var cachedCtx: Long = 0L
     private val lock = Any()
 
     init {
@@ -38,7 +38,7 @@ object WhisperLib {
     fun isAvailable(): Boolean = isNativeLoaded
 
     /** True when a whisper model context is resident (not just the native library). */
-    fun hasModel(): Boolean = synchronized(lock) { cachedCtx != 0L }
+    fun hasModel(): Boolean = cachedCtx != 0L  // no lock: a status question must not wait for a transcript
 
     /**
      * Transkripcia / preklad zvuku pomocou whisper.cpp.

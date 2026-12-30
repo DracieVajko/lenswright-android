@@ -62,7 +62,9 @@ object RemoteProxy {
     private val LOCAL_ONLY = setOf("/", "/health", "/healthz", "/v1/settings", "/v1/doctor", "/v1/device/profile")
 
     fun isLocalOnly(path: String): Boolean =
-        path in LOCAL_ONLY || path.startsWith("/v1/live/") || path.startsWith("/v1/realtime")
+        path in LOCAL_ONLY || path.startsWith("/v1/live/") || path.startsWith("/v1/realtime") ||
+            // A transcript started on this phone is followed here, even when the PC answers again.
+            (path.startsWith("/v1/jobs/") && AudioJobs[path.removePrefix("/v1/jobs/").substringBefore('/')] != null)
 
     fun shouldForward(path: String): Boolean = !isLocalOnly(path) && (isRemoteMode() || isAutoMode())
 

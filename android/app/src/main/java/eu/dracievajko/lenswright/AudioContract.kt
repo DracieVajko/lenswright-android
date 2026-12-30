@@ -2,6 +2,13 @@ package eu.dracievajko.lenswright
 
 /** Pure transcription/recording contract helpers shared by UI and server. */
 object AudioOutputResolver {
+    /** Files saved for a transcript. A JSON answer still leaves the plain text. */
+    fun files(format: String): List<String> = when (format) {
+        "both" -> listOf("txt", "srt")
+        "md", "srt", "vtt" -> listOf(format)
+        else -> listOf("txt")
+    }
+
     fun resolve(outputFormat: String, responseFormat: String): List<String> {
         val out = outputFormat.lowercase().ifBlank { "txt" }
         val response = responseFormat.lowercase().ifBlank { "json" }
@@ -43,6 +50,14 @@ object WhisperModelAlias {
         "medium" -> "whisper-medium"
         else -> requested
     }
+}
+
+object SpeechLanguages {
+    /** Languages the screens offer that Qwen3-ASR was not trained for (its model card lists 30). */
+    private val UNKNOWN_TO_QWEN = setOf("sk", "uk")
+
+    fun knows(modelId: String, language: String): Boolean =
+        !modelId.lowercase().startsWith("qwen3-asr") || language !in UNKNOWN_TO_QWEN
 }
 
 object DeleteSourceGuard {

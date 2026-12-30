@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+### What you will notice
+
+- Transcribe takes several recordings or a whole folder at once, shows the text as it
+  grows and has a Stop button. The recordings are only read.
+- Long recordings are saved part by part. If something stops the work, the finished
+  part is in Files and in Download/Lenswright as `...-partial.txt`.
+- Transcripts are named after the recording.
+- The model list offers only models that the app can download itself.
+- A warning when Qwen3-ASR does not know the chosen language (Slovak, Ukrainian).
+
+### Fixed
+
+- A long transcription ended without a file: the app stopped waiting after 20 minutes,
+  freed the model between parts and saved nothing until the end.
+- Whisper did not use the fast instructions of the processor.
+- Qwen3-ASR in full precision looked frozen, because the engine had no ARM code for its
+  number format. It also saves its text now and has no 15-minute limit.
+- A build from a fresh clone: `fetch_third_party.ps1` could leave the wrong version of
+  llama.cpp without an error (paths too long for Windows), `build_llama_omni.ps1` stopped
+  in Windows PowerShell 5.1, and the README did not mention `ANDROID_HOME`.
+- The engines no longer contain the folder they were built in, so their SHA-256 is the
+  same on every computer.
+- All native libraries and engines are aligned for phones with 16 kB memory pages. ONNX
+  Runtime is now 1.22.0.
+
 ## 0.9.4
 
 ### What you will notice

@@ -19,8 +19,8 @@
         {
           "name": "libsd.so",
           "url": "https://github.com/DracieVajko/lenswright-android/releases/download/runtime-v1/libsd.so",
-          "sha256": "f25b78f0e700633f546d9d4145f9b1726a14b6d902cfc39ef692ef96f08818f1",
-          "size_bytes": 51470120
+          "sha256": "4bca7dc7f769a9c77aba054873250a6da3595da1d0d8c08ae08b2d98a1522f29",
+          "size_bytes": 51459304
         }
       ]
     },
@@ -60,14 +60,14 @@
         {
           "name": "libllamomni.so",
           "url": "https://github.com/DracieVajko/lenswright-android/releases/download/runtime-v1/libllamomni.so",
-          "sha256": "77c1458c9108848740be5c8dd52f7a4cc4aa4069f720d5cdd04b8615ba848ad7",
-          "size_bytes": 7345320
+          "sha256": "887adab3398723279a6504de729307066e1de07033770020c6b6e74305027b8d",
+          "size_bytes": 7334744
         },
         {
           "name": "liblwllama.so",
           "url": "https://github.com/DracieVajko/lenswright-android/releases/download/runtime-v1/liblwllama.so",
-          "sha256": "473ead9d12539758ee247cd238fde5c40fb65ac545ccc125e6f809e3cc5bdb47",
-          "size_bytes": 7605072
+          "sha256": "a081f37456eb7a7e0f7e67220f74f4793babaedce6918246befbdb0b13bd02e1",
+          "size_bytes": 7595600
         }
       ]
     },
@@ -86,8 +86,8 @@
         {
           "name": "liblw_native.so",
           "url": "https://github.com/DracieVajko/lenswright-android/releases/download/runtime-v1/liblw_native.so",
-          "sha256": "a0e82a8833b198ee3c4f22c0af3167d291689a52ca560cec7c96348888b2f764",
-          "size_bytes": 2081680
+          "sha256": "0ecd7caeda2aacccc7366826df9d8902b6ba6b8e0f8b7727df6dbcda67396778",
+          "size_bytes": 2080480
         }
       ]
     }

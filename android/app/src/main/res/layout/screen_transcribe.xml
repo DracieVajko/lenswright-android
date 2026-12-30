@@ -42,7 +42,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="@string/btn_open_audio"
+                        android:text="@string/transcribe_pick_files"
                         app:icon="@drawable/ic_folder" />
 
                     <com.google.android.material.button.MaterialButton
@@ -55,6 +55,15 @@
                         android:text="@string/btn_record"
                         app:icon="@drawable/ic_mic" />
                 </eu.dracievajko.lenswright.ButtonRow>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnPickAudioFolder"
+                    style="@style/LenswrightButton.Tonal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_s"
+                    android:text="@string/transcribe_pick_folder"
+                    app:icon="@drawable/ic_folder" />
 
                 <TextView
                     android:id="@+id/audioFileLabel"
@@ -161,6 +170,15 @@
                     android:layout_marginTop="@dimen/space_m"
                     android:text="@string/btn_transcribe"
                     app:icon="@drawable/ic_tab_transcribe" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTranscribeStop"
+                    style="@style/LenswrightButton.Outlined"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_s"
+                    android:text="@string/btn_cancel_job"
+                    android:visibility="gone" />
 
                 <eu.dracievajko.lenswright.StatusText
                     android:id="@+id/transcribeStatus"

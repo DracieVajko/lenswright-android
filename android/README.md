@@ -42,8 +42,37 @@ Requirements: JDK 17, Android SDK 34, Gradle wrapper 8.10.2. NDK r27 and CMake
 3.22.1 are needed for whisper.cpp/Real-ESRGAN native builds; without them the app
 still builds and the native engines return an honest 503.
 
+On a fresh clone, tell Gradle where the SDK is and download the native sources
+first. Without the sources the build fails or leaves engines out.
+
 ```powershell
 cd android
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"   # or sdk.dir in local.properties
+powershell -ExecutionPolicy Bypass -File tools/install-ndk.ps1        # about 1 GB, once
+powershell -ExecutionPolicy Bypass -File tools/fetch_third_party.ps1
+powershell -ExecutionPolicy Bypass -File tools/fetch_ncnn.ps1
+powershell -ExecutionPolicy Bypass -File tools/fetch_sherpa_onnx.ps1
+```
+
+The engines built by hand (see [Engines in the APK](#engines-in-the-apk)) are
+optional. To have all of them:
+
+```powershell
+rustup target add aarch64-linux-android
+powershell -ExecutionPolicy Bypass -File tools/build_llama_omni.ps1    # Qwen speech
+powershell -ExecutionPolicy Bypass -File tools/build_llama_server.ps1  # chat
+powershell -ExecutionPolicy Bypass -File tools/build_sd_cpp.ps1        # pictures
+powershell -ExecutionPolicy Bypass -File tools/build_rust_android.ps1  # documents, Rust 1.100.1
+python ..\scripts\restore_engines.py <path to>\Lenswright-0.9.2-android.apk   # FFmpeg
+```
+
+The last command also compares every engine with its SHA-256 in `runtime_catalog.json`.
+The engines inside the 0.9.2 APK, except FFmpeg, do not work on phones with 16 kB
+memory pages, so build them first.
+
+Then build:
+
+```powershell
 .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --no-daemon
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
@@ -56,13 +85,6 @@ Lint:
 
 CI runs the unit tests, lint, a debug build and an emulator start on every push.
 
-If the native sources are missing:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools/fetch_third_party.ps1
-powershell -ExecutionPolicy Bypass -File tools/fetch_ncnn.ps1
-powershell -ExecutionPolicy Bypass -File tools/fetch_sherpa_onnx.ps1
-```
 
 ## First run
 
@@ -159,6 +181,10 @@ those engines then answer `503` with the reason.
 `-PlwCleanBase=true` builds an APK without them. It is not used for releases:
 the `runtime-v1` download the catalogue points to is not published yet.
 Model weights are always separate downloads.
+
+Phones with 16 kB memory pages load only libraries whose LOAD segments are aligned to
+16 kB. The CMake projects and the `tools/build_*.ps1` scripts set this; libraries from
+outside must come aligned (`onnxruntime-android` 1.22.0 or newer).
 
 Video analyze (`POST /v1/video/analyze`) accepts the same multipart fields as
 PC (`mode`, `order`, `asr_model`, `language`, `ocr_model`, `scene_threshold`,

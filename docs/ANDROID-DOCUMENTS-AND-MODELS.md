@@ -46,10 +46,13 @@ projector is the quality reference; the Q8 text variants save RAM.
 
 `POST /v1/audio/transcriptions` routes a model id starting with `qwen3-asr`
 (or `engine=qwen3-asr`) to this engine. Audio is decoded to 16 kHz mono, written
-as a temporary WAV and passed to `llama-mtmd-cli`. The request is capped at 15
-minutes because the whole recording is processed in one context. Whisper
+as temporary WAV parts of at most two minutes, cut in a pause, and passed to
+`llama-mtmd-cli`. There is no limit on the length of a recording. Whisper
 remains the streaming `/v1/realtime` engine; Qwen3-ASR is excluded from the
-live picker. The four entries are marked experimental until a device run.
+live picker.
+
+Slovak and Ukrainian are not among the 30 languages of Qwen3-ASR. It writes
+Slovak speech in Czech, so the Transcribe screen recommends Whisper for them.
 
 ## Documents
 

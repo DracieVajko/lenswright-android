@@ -125,9 +125,10 @@ cd android
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-You need JDK 17, Android SDK 34, NDK r27 and the native sources, which
-`android/tools/fetch_third_party.ps1`, `fetch_ncnn.ps1` and
-`fetch_sherpa_onnx.ps1` download.
+You need JDK 17, Android SDK 34 (with `ANDROID_HOME` pointing to it), NDK r27 and
+the native sources, which `android/tools/fetch_third_party.ps1`, `fetch_ncnn.ps1`
+and `fetch_sherpa_onnx.ps1` download. All steps for a fresh clone are in
+[android/README.md](android/README.md#build).
 
 | Document | Content |
 |---|---|

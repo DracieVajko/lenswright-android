@@ -7,11 +7,14 @@
 // No extra logic: decoding/resampling is done by AudioDecoder.kt,
 // threads are clamped by Kotlin and C++ (1..8). Errors are returned as "[error] ..."
 // text, never by crashing (contract: bad input = text, not a crash).
+#include <dlfcn.h>
 #include <jni.h>
 
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include "ggml-backend.h"
 #include "whisper.h"
 
 namespace {
@@ -60,6 +63,22 @@ std::string collect_segments(struct whisper_context * ctx, int64_t offset_ms) {
     return out;
 }
 
+// The CPU code lives in libggml-cpu-android_*.so next to this library; ggml
+// loads the best one this processor supports.
+void load_backends() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        Dl_info info;
+        if (dladdr(reinterpret_cast<void *>(&load_backends), &info) && info.dli_fname) {
+            const std::string path(info.dli_fname);
+            const auto slash = path.find_last_of('/');
+            if (slash != std::string::npos) {
+                ggml_backend_load_all_from_path(path.substr(0, slash).c_str());
+            }
+        }
+    });
+}
+
 } // namespace
 
 extern "C" {
@@ -73,7 +92,14 @@ Java_eu_dracievajko_lenswright_WhisperLib_initContext(JNIEnv * env, jobject /*th
     if (!path) {
         return 0;
     }
-    struct whisper_context * ctx = whisper_init_from_file(path);
+    load_backends();
+    struct whisper_context * ctx = nullptr;
+    // Without a CPU backend whisper.cpp aborts the process; report a failure instead.
+    if (ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU)) {
+        whisper_context_params params = whisper_context_default_params();
+        params.use_gpu = false;
+        ctx = whisper_init_from_file_with_params(path, params);
+    }
     env->ReleaseStringUTFChars(modelPath, path);
     return reinterpret_cast<jlong>(ctx);
 }
