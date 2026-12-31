@@ -520,6 +520,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 ConsoleLogger.Level.WARN, "jobs",
                 "$interrupted running job(s) marked interrupted after restart")
         }
+        appContext?.let { ctx -> Thread { runCatching { Leftovers.clean(ctx) } }.start() }
         val eng = embeddedServer(CIO, host = ApiBind.hostFor(AppConfig.authToken), port = port) { module() }
         engine = eng
         eng.start(wait = wait)
@@ -4537,6 +4538,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             KeepAwake.during {
                 AudioJobs.mutex.withLock {
                     if (job.cancel) throw TranscriptStopped()
+                    Leftovers.started(ctx, partial.name)
                     job.state = "running"
                     job.message = "reading the recording"
                     val samples = withContext(Dispatchers.IO) { AudioDecoder.decodeFileToPcmFloats(req.file) }
@@ -4610,6 +4612,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             }
             throw e
         } finally {
+            Leftovers.ended(ctx, partial.name)
             manager.endRequest()
             lastHeavyUse = System.currentTimeMillis()
             req.file.delete()
