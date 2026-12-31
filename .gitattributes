@@ -1,0 +1,5 @@
+# git apply refuses a patch with Windows line endings, and bash a script with them.
+*.patch text eol=lf
+*.sh text eol=lf
+gradlew text eol=lf
+.githooks/* text eol=lf
