@@ -34,6 +34,7 @@
 
                 <TextView
                     android:id="@+id/inpaintFileLabel"
+        android:textIsSelectable="true"
                     style="@style/LenswrightText.Support"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -52,6 +53,7 @@
 
                 <TextView
                     android:id="@+id/maskFileLabel"
+        android:textIsSelectable="true"
                     style="@style/LenswrightText.Support"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
