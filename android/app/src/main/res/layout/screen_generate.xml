@@ -85,6 +85,7 @@
 
                 <TextView
                     android:id="@+id/genParamsSummary"
+        android:textIsSelectable="true"
                     style="@style/LenswrightText.Support"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -152,12 +153,14 @@
                     android:visibility="gone">
                     <TextView
                         android:id="@+id/genMetaSize"
+        android:textIsSelectable="true"
                         style="@style/LenswrightText.Mono"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content" />
 
                     <TextView
                         android:id="@+id/genMetaSeed"
+        android:textIsSelectable="true"
                         style="@style/LenswrightText.Mono"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -165,6 +168,7 @@
 
                     <TextView
                         android:id="@+id/genMetaTime"
+        android:textIsSelectable="true"
                         style="@style/LenswrightText.Mono"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -173,6 +177,7 @@
 
                 <TextView
                     android:id="@+id/genPromptCaption"
+        android:textIsSelectable="true"
                     style="@style/LenswrightText.Support"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
