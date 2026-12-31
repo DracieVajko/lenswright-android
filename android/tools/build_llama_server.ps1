@@ -66,7 +66,9 @@ target_compile_features(lwllama PRIVATE cxx_std_17)
 # Without this the library contains the full path of $WorkDir (with the user name)
 # and its SHA-256 is different on every computer.
 $source = (Get-Item $WorkDir).FullName.Replace("\", "/")
-$flags = "-ffile-prefix-map=$source=."
+# The same for our own source file, which is outside $WorkDir.
+$own = (Resolve-Path (Join-Path $PSScriptRoot "..\app\src\main\cpp")).Path.Replace("\", "/")
+$flags = "-ffile-prefix-map=$source=. -ffile-prefix-map=$own=."
 
 # ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES aligns the file for phones with 16 kB memory pages.
 & "$cmakeBin\cmake.exe" -S $WorkDir -B $build -G Ninja `

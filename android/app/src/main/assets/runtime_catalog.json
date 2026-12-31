@@ -66,7 +66,7 @@
         {
           "name": "liblwllama.so",
           "url": "https://github.com/DracieVajko/lenswright-android/releases/download/runtime-v1/liblwllama.so",
-          "sha256": "a081f37456eb7a7e0f7e67220f74f4793babaedce6918246befbdb0b13bd02e1",
+          "sha256": "31eebdb92ad91b0b3c179edce57e26a54ef1fb7bb37670f35319fac457b61361",
           "size_bytes": 7595600
         }
       ]
