@@ -34,7 +34,7 @@ heavy non-live requests to a PC server.
 | Catalogue | Curated Android records + verified install assets |
 | Tasks | WorkManager SAF-folder transcription, optional source deletion |
 | Remote | Local / Remote / Auto with PC `/v1` forwarding |
-| 3D / CAD | Tools card forwards a prompt to the PC `/v1/3d/generate` |
+| 3D / CAD | Tools card sends a description to the PC `/v1/3d/generate` (Blender or Sculta, GLB or STL) and saves the file in the phone |
 
 ## Build
 

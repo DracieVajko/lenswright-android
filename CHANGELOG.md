@@ -11,11 +11,31 @@
 - Transcripts are named after the recording.
 - The model list offers only models that the app can download itself.
 - A warning when Qwen3-ASR does not know the chosen language (Slovak, Ukrainian).
+- 3D model: a choice of Blender or Sculta, the longest side in mm, a picture of the
+  result and a button that saves the GLB or STL file in the phone.
+- Text editing knows the same programs as the PC version: Unsloth, LM Studio, Ollama,
+  llama.cpp, Colibri, Strata, OpenAI, Anthropic, Mistral, Gemini or another server. It
+  lists their models and tests the connection. Each one keeps its own key.
+- Edit: change the whole picture, or repair an old photo on the PC. Describe takes a
+  question. Enlarge and Describe take a whole folder.
+- Read aloud lists the voices of the phone and of the PC separately.
+- Models that need an engine the app does not contain are no longer offered.
 
 ### Fixed
 
 - A long transcription ended without a file: the app stopped waiting after 20 minutes,
   freed the model between parts and saved nothing until the end.
+- With a connected PC, work longer than 10 seconds could end with an error. In the mode
+  "In the PC, if it answers" the phone now also takes over what the PC does not have.
+- A key for a text service is no longer sent over plain `http://` to another computer.
+- Another app in the phone could make the server send the access code of the PC to a
+  different computer. Redirects no longer carry the key of a text service either.
+- `/v1/audio/translations` returned the original text with Qwen3-ASR and Parakeet; it
+  now answers that only Whisper translates.
+- A scanned PDF gave an empty text; its pages are now read with OCR, with a new line
+  between them instead of `\n`.
+- The API no longer lists `/v1/blender/*` and `/v1/3d/formats`, which the PC does not
+  have. It passes on `/v1/3d/status`, `generate`, `open` and `send`.
 - Whisper did not use the fast instructions of the processor.
 - Qwen3-ASR in full precision looked frozen, because the engine had no ARM code for its
   number format. It also saves its text now and has no 15-minute limit.

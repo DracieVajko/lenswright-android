@@ -28,7 +28,7 @@ photographed on a phone.
 | Read text aloud | yes | |
 | Chat with a model and documents | yes | |
 | Convert sound, video and pictures | yes | |
-| 3D models and Blender | | yes |
+| 3D models from text (Blender or Sculta) | | yes |
 
 The app contains no models. You pick them in **Models**; each shows its size
 before the download. They range from a few megabytes to several gigabytes.

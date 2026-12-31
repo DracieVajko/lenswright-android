@@ -22,7 +22,11 @@ class VoiceScreen(app: MainActivity, root: View) : Screen(app, root) {
     private val status: TextView = id(R.id.voiceStatus)
     private val cloneStatus: TextView = id(R.id.cloneStatus)
     private var player: MediaPlayer? = null
-    private var kinds: Map<String, String> = emptyMap()
+    private var pcFirst = false
+    private var voices: Map<String, Voice> = emptyMap()
+
+    /** @param id the name that its server knows */
+    data class Voice(val id: String, val label: String, val source: String, val onPc: Boolean)
 
     private val pick = app.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) askConsent(Picked.of(app, uri))
@@ -49,36 +53,42 @@ class VoiceScreen(app: MainActivity, root: View) : Screen(app, root) {
 
     override fun onShown() {
         app.lifecycleScope.launch {
-            val reply = withContext(Dispatchers.IO) { ApiClient.get("${ApiClient.base()}/v1/audio/voices", quiet = true) }
-            // Without an answer the list keeps what it had; the system voice is always there.
-            val list = reply.takeIf { it.ok }?.json?.optJSONArray("voices") ?: return@launch
-            val items = mutableListOf(SpinnerItem(SYSTEM, s(R.string.voice_system)))
-            val sources = HashMap<String, String>()
-            for (i in 0 until list.length()) {
-                val o = list.optJSONObject(i) ?: continue
-                val id = o.optString("id")
-                if (id.isBlank()) continue
-                sources[id] = o.optString("source")
-                val name = o.optString("name", id)
-                items.add(SpinnerItem(id, if (sources[id] == "cloned") s(R.string.voice_cloned, name) else name))
+            val pcUrl = AppConfig.activeBaseUrl().takeIf { AppConfig.connectionMode != "local" && it.isNotBlank() }
+            val (phone, pc) = withContext(Dispatchers.IO) {
+                ApiClient.get(ApiClient.onPhone("/v1/audio/voices"), quiet = true) to
+                    pcUrl?.let { ApiClient.get("$it/v1/audio/voices", quiet = true) }
             }
-            kinds = sources
-            voice.options(items)
+            val onPhone = parse(phone.takeIf { it.ok }?.json, onPc = false).associateBy { it.id }
+            val onPc = parse(pc?.takeIf { it.ok }?.json, onPc = true).associateBy { "pc:${it.id}" }
+            // Without an answer the list keeps what it had; the system voice is always there.
+            if (!phone.ok && pc?.ok != true) return@launch
+            voices = onPhone + onPc
+            val mine = listOf(SpinnerItem(SYSTEM, s(R.string.voice_system))) + onPhone.map { (key, voice) ->
+                SpinnerItem(key, if (voice.source == "cloned") s(R.string.voice_cloned, voice.label) else voice.label)
+            }
+            val remote = onPc.map { (key, voice) -> SpinnerItem(key, "${voice.label} (PC)") }
+            val wantsPc = AppConfig.connectionMode == "remote" && remote.isNotEmpty()
+            voice.options(if (wantsPc) remote + mine else mine + remote)
+            // "Only in the PC" starts with a voice of the PC; a later choice of the user stays.
+            if (wantsPc && !pcFirst && voice.choice == SYSTEM) voice.setSelection(0)
+            pcFirst = wantsPc
         }
     }
 
     private fun speak(button: View) {
         val words = text.text.toString().trim()
         if (words.isEmpty()) return toast(R.string.enter_text)
-        app.job(button, status, R.string.working_voice) {
+        app.job(button, status, R.string.working_voice, phone = voices[voice.choice]?.onPc != true) {
             val body = JSONObject().put("input", words).put("emotion", tone.choice).put("language", language.choice)
-            val chosen = voice.choice
+            val chosen = voices[voice.choice]
             when {
-                chosen == SYSTEM || chosen.isEmpty() -> body.put("model", "system")
-                kinds[chosen] == "neural" -> body.put("voice", chosen)
-                kinds[chosen] == "cloned" -> body.put("voice_id", chosen)
+                chosen == null -> body.put("model", "system")
+                chosen.source == "cloned" -> body.put("voice_id", chosen.id)
+                else -> body.put("voice", chosen.id)
             }
-            val reply = withContext(Dispatchers.IO) { ApiClient.post("${ApiClient.base()}/v1/audio/speech", body) }
+            val url = if (chosen?.onPc == true) AppConfig.activeBaseUrl() + "/v1/audio/speech"
+                else ApiClient.onPhone("/v1/audio/speech")
+            val reply = withContext(Dispatchers.IO) { ApiClient.post(url, body) }
             if (!reply.ok || reply.bytes.isEmpty()) { status.text = app.failure(reply); return@job }
             val file = withContext(Dispatchers.IO) {
                 OutputStore.store(app, "audio", ".wav", reply.bytes, "voice", mapOf("prompt" to words.take(200)))
@@ -118,11 +128,11 @@ class VoiceScreen(app: MainActivity, root: View) : Screen(app, root) {
     }
 
     private fun clone(file: Picked) {
-        app.job(id(R.id.btnCloneVoice), cloneStatus, R.string.working_clone) {
+        app.job(id(R.id.btnCloneVoice), cloneStatus, R.string.working_clone, phone = true) {
             val fields = mapOf("name" to file.name.substringBeforeLast('.').take(40).ifBlank { "Voice" },
                 "language" to "en", "consent" to "true")
             val reply = withContext(Dispatchers.IO) {
-                ApiClient.upload("${ApiClient.base()}/v1/audio/voices/clone", fields, file.name, "audio/*") {
+                ApiClient.upload("${ApiClient.PHONE}/v1/audio/voices/clone", fields, file.name, "audio/*") {
                     app.contentResolver.openInputStream(file.uri)
                 }
             }
@@ -138,5 +148,17 @@ class VoiceScreen(app: MainActivity, root: View) : Screen(app, root) {
     override fun onStop() = release()
     override fun onDestroy() = release()
 
-    private companion object { const val SYSTEM = "system" }
+    companion object {
+        private const val SYSTEM = "system"
+
+        /** The phone calls the shown name "name", the PC calls it "label". */
+        fun parse(answer: JSONObject?, onPc: Boolean): List<Voice> {
+            val list = answer?.optJSONArray("voices") ?: return emptyList()
+            return (0 until list.length()).mapNotNull { list.optJSONObject(it) }.mapNotNull { row ->
+                val id = row.optString("id").ifBlank { return@mapNotNull null }
+                val label = row.optString("name").ifBlank { row.optString("label") }.ifBlank { id }
+                Voice(id, label, row.optString("source"), onPc)
+            }
+        }
+    }
 }

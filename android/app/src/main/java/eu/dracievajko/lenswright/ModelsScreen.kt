@@ -87,9 +87,13 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
      */
     private fun load(): Pair<List<Group>, List<String>> {
         val assets = app.downloader.allAssets().filter { it.hasSource || app.downloader.isReady(it.id) }
+        val offered = assets.filter { asset ->
+            // What this app cannot run is not offered; a downloaded one stays, so it can be deleted.
+            asset.runsOnDevice || asset.custom || app.downloader.isReady(asset.id) || app.downloader.progress(asset.id) != null
+        }
         val groups = ModelCatalog.kinds.map { kind ->
             // Installed models first, so they are easy to find.
-            val (ready, others) = assets.filter { it.kind == kind }.partition { app.downloader.isReady(it.id) }
+            val (ready, others) = offered.filter { it.kind == kind }.partition { app.downloader.isReady(it.id) }
             Group(kind, ready + others, ready.size)
         }
         return groups.filter { it.assets.isNotEmpty() } to app.downloader.orphanIds().toList()
@@ -172,7 +176,8 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
                 row.action.setOnClickListener { app.downloader.cancel(asset.id); bind(asset, row) }
             }
             app.downloader.isReady(asset.id) -> {
-                row.meta.text = s(R.string.model_installed, Format.size(app.downloader.installedSizeMb(asset.id) * 1_000_000))
+                row.meta.text = s(R.string.model_installed, Format.size(app.downloader.installedSizeMb(asset.id) * 1_000_000)) +
+                    if (asset.runsOnDevice) "" else "\n" + s(R.string.model_experimental)
                 row.action.setText(R.string.btn_delete)
                 row.action.setOnClickListener { confirmRemove(asset.id, asset.title) }
             }

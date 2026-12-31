@@ -2,7 +2,6 @@ package eu.dracievajko.lenswright
 
 import android.Manifest
 import android.app.Activity
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,7 +11,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.view.View
 import android.widget.EditText
 import android.widget.Spinner
@@ -20,7 +18,6 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.isVisible
 import androidx.core.widget.doAfterTextChanged
-import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -71,7 +68,7 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
     }
     private val pickFolder = app.registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) app.lifecycleScope.launch {
-            val found = withContext(Dispatchers.IO) { runCatching { recordings(DocumentFile.fromTreeUri(app, uri)) }.getOrDefault(emptyList()) }
+            val found = withContext(Dispatchers.IO) { Files.inFolder(app, uri, ApiServer.ALLOWED_AUDIO_EXT) }
             if (found.isEmpty()) toast(R.string.transcribe_folder_empty) else setAudio(found)
         }
     }
@@ -128,7 +125,11 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
         val online = LlmClient.isConfigured()
         postprocess.isEnabled = online
         if (!online) postprocess.isChecked = false
-        id<TextView>(R.id.postprocessHint).setText(if (online) R.string.postprocess_ready else R.string.postprocess_off)
+        id<TextView>(R.id.postprocessHint).setText(when {
+            online -> R.string.postprocess_ready
+            LlmClient.endpoint() != null && LlmClient.keyWouldLeak() -> R.string.error_key_http
+            else -> R.string.postprocess_off
+        })
         renderLive()
         resume()
         app.lifecycleScope.launch {
@@ -159,18 +160,6 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
         if (!SpeechLanguages.knows(model.choice, language.choice)) status.text = warning
         else if (status.text.toString() == warning) status.text = ""
     }
-
-    /** Recordings in a folder and its subfolders, by name. */
-    private fun recordings(folder: DocumentFile?, depth: Int = 0): List<Picked> =
-        folder?.listFiles().orEmpty().sortedBy { it.name.orEmpty().lowercase() }.flatMap { entry ->
-            val name = entry.name.orEmpty()
-            when {
-                name.startsWith(".") -> emptyList()
-                entry.isDirectory -> if (depth < 8) recordings(entry, depth + 1) else emptyList()
-                name.substringAfterLast('.', "").lowercase() in ApiServer.ALLOWED_AUDIO_EXT -> listOf(Picked(entry.uri, name))
-                else -> emptyList()
-            }
-        }
 
     override fun save(out: Bundle) {
         out.putStringArray("audio_files", audio.flatMap { listOf(it.uri.toString(), it.name) }.toTypedArray())
@@ -276,8 +265,13 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
                     reply.code != 202 || id.isEmpty() ->
                         Done(reply.json?.optString("text") ?: reply.text, reply.json?.optJSONArray("outputs"))
                     else -> {
-                        remember(base, id)
-                        follow(base, id, source.name, place) { part -> show(sources, texts + part) }
+                        // Ask the server that has the job: the phone would forget a job of the PC after a restart.
+                        val owner = if (base == ApiClient.PHONE && AudioJobs[id] == null)
+                            AppConfig.activeBaseUrl().ifBlank { base } else base
+                        remember(owner, id)
+                        // Stop may have been pressed during the upload.
+                        if (stopped) stopTranscript()
+                        follow(owner, id, source.name, place) { part -> show(sources, texts + part) }
                     }
                 }
                 if (done.text.isNotBlank()) texts += titled(sources, source.name, done.text)
@@ -401,19 +395,10 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
         return removed
     }
 
-    private fun saveText(text: String): Boolean = try {
+    private fun saveText(text: String): Boolean {
         val base = title.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().replace(' ', '_')
             .ifEmpty { "lenswright_${System.currentTimeMillis()}" }
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, "$base.md")
-            put(MediaStore.Downloads.MIME_TYPE, "text/markdown")
-            put(MediaStore.Downloads.RELATIVE_PATH, "Download/Lenswright")
-        }
-        val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-        uri != null && app.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
-    } catch (e: Exception) {
-        ConsoleLogger.log(ConsoleLogger.Level.ERROR, "transcribe", "save failed: ${e.message}")
-        false
+        return Files.saveToDownloads(app, "$base.md", "text/markdown", text.toByteArray())
     }
 
     // --------------------------------------------------------------- live

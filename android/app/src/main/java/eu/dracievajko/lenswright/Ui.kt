@@ -2,15 +2,18 @@ package eu.dracievajko.lenswright
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Spinner
 import androidx.annotation.StringRes
+import androidx.documentfile.provider.DocumentFile
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.util.Locale
 
@@ -55,6 +58,35 @@ object Files {
     } catch (_: Exception) {
         null
     } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
+
+    /** Files with one of the [extensions] in a folder and its subfolders, by name. Blocking. */
+    fun inFolder(ctx: Context, folder: Uri, extensions: Collection<String>): List<Picked> {
+        fun walk(dir: DocumentFile?, depth: Int): List<Picked> =
+            dir?.listFiles().orEmpty().sortedBy { it.name.orEmpty().lowercase() }.flatMap { entry ->
+                val name = entry.name.orEmpty()
+                when {
+                    name.startsWith(".") -> emptyList()
+                    entry.isDirectory -> if (depth < 8) walk(entry, depth + 1) else emptyList()
+                    name.substringAfterLast('.', "").lowercase() in extensions -> listOf(Picked(entry.uri, name))
+                    else -> emptyList()
+                }
+            }
+        return runCatching { walk(DocumentFile.fromTreeUri(ctx, folder), 0) }.getOrDefault(emptyList())
+    }
+
+    /** Write a new file to Download/Lenswright, where every app finds it. Blocking. */
+    fun saveToDownloads(ctx: Context, name: String, mime: String, data: ByteArray): Boolean = try {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.RELATIVE_PATH, "Download/Lenswright")
+        }
+        val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+        uri != null && ctx.contentResolver.openOutputStream(uri)?.use { it.write(data) } != null
+    } catch (e: Exception) {
+        ConsoleLogger.log(ConsoleLogger.Level.ERROR, "files", "save failed: ${e.message}")
+        false
+    }
 
     fun size(ctx: Context, uri: Uri): Long = try {
         ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)

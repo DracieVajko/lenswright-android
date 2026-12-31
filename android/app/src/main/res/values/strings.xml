@@ -23,6 +23,7 @@
     <string name="action_retry">Try again</string>
     <string name="action_save">Save</string>
     <string name="action_search">Search</string>
+    <string name="action_type_name">Type the name</string>
     <string name="add_model_hint">Use a direct https link to one model file. Use only files you trust.</string>
     <string name="add_styles">Styles</string>
     <string name="app_name" translatable="false">Lenswright</string>
@@ -57,14 +58,18 @@
     <string name="btn_transcribe">Transcribe</string>
     <string name="btn_upscale">Enlarge and sharpen</string>
     <string name="busy">Working</string>
+    <string name="cad_engine">Program that builds the model</string>
     <string name="cad_example">For example: a 90 × 61 mm base for a Raspberry Pi 5 case</string>
     <string name="cad_format">File type</string>
     <string name="cad_hint">Runs on your PC, not in the phone. Set the PC in Settings first.</string>
     <string name="cad_no_pc">No PC is set. Add it in Settings → Connection to a PC.</string>
     <string name="cad_prompt">Describe the part</string>
     <string name="cad_run">Create 3D model</string>
+    <string name="cad_save">Save to the phone</string>
+    <string name="cad_size">Longest side in mm (optional)</string>
     <string name="cad_title">3D model from text</string>
-    <string name="caption_hint">Reads the text in a picture, or describes what is in it. Both happen on the phone.</string>
+    <string name="caption_hint">Reads the text in a picture, or describes what is in it. Runs on the phone, or on your PC if you have connected one in Settings.</string>
+    <string name="caption_question">Question about the picture (optional)</string>
     <string name="capture_denied">Android did not allow recording the sound of the phone.</string>
     <string name="channel_server">Server</string>
     <string name="channel_server_description">Shows that the AI server is running and lets you stop it.</string>
@@ -169,6 +174,8 @@
     <string name="enter_text">Write the text first.</string>
     <string name="error_color">Enter the colour as #RRGGBB, for example #0066FF.</string>
     <string name="error_delete">Some items could not be deleted.</string>
+    <string name="error_empty_answer">The model returned no text.</string>
+    <string name="error_key_http">The key is not sent: the address starts with http://, so others in the network could read it. Use https://, or remove the key.</string>
     <string name="error_model_url">Enter an https link. Plain http works only for an address in your home network.</string>
     <string name="error_no_answer">No answer. If a PC does the work, check that it is on and on the same network.</string>
     <string name="error_no_app">No app in the phone can open this.</string>
@@ -328,7 +335,9 @@
     <string name="paint_prompt">What should be there</string>
     <string name="paint_recolor">Change a colour</string>
     <string name="paint_remove">Remove something</string>
+    <string name="paint_restore">Repair an old photo (on the PC)</string>
     <string name="paint_strength">Strength of the change</string>
+    <string name="paint_whole">Change the whole picture</string>
     <string name="param_aspect">Shape</string>
     <string name="param_fewer">Fewer steps</string>
     <string name="param_height">Height</string>
@@ -365,6 +374,9 @@
     <string name="pick_image_first">Choose a picture first.</string>
     <string name="pick_mask_first">Choose a mask first.</string>
     <string name="pick_video_first">Choose a video first.</string>
+    <string name="pictures_chosen">Pictures: %d</string>
+    <string name="pictures_done">Done: %1$d of %2$d.</string>
+    <string name="pictures_folder_empty">No pictures in this folder.</string>
     <string name="pin_full">The bar has room for %d screens. Remove one first.</string>
     <string name="pin_hint">The star puts a screen into the bottom bar.</string>
     <string name="pin_hint_short">Bottom bar</string>
@@ -377,7 +389,11 @@
     <string name="postprocess_partial">Parts left unedited: %1$d of %2$d.</string>
     <string name="postprocess_ready">The text is sent to the provider set in Settings.</string>
     <string name="provider_custom">Other server</string>
+    <string name="provider_failed">Does not answer: %s</string>
     <string name="provider_none">Off</string>
+    <string name="provider_ok">Connected. Models: %d</string>
+    <string name="provider_on_pc">%s (on the PC)</string>
+    <string name="provider_unauthorized">The program answers, but the key is wrong or missing.</string>
     <string name="quality_high">High</string>
     <string name="quality_low">Small file</string>
     <string name="quality_standard">Standard</string>
@@ -437,8 +453,10 @@
     <string name="set_provider_key_none">Not set</string>
     <string name="set_provider_model">Model name</string>
     <string name="set_provider_model_help">Exactly as the provider writes it.</string>
+    <string name="set_provider_test_hint">Checks the address and the key and lists the models.</string>
     <string name="set_provider_url">Server address</string>
     <string name="set_provider_url_help">A server with the OpenAI interface, usually ending in /v1.</string>
+    <string name="set_provider_url_pc_help">The program must be running on the PC and accept connections from the network.</string>
     <string name="set_required">Needs to be filled in</string>
     <string name="set_reserve">Space kept for the answer</string>
     <string name="set_saved_secret">Saved</string>

@@ -348,7 +348,10 @@ class ApiServer(
     private val downloader: ModelDownloader,
     private val appContext: android.content.Context? = null,
 ) {
-    init { appContext?.let { RuntimePackManager.init(it) } }
+    init {
+        appContext?.let { RuntimePackManager.init(it) }
+        RemoteProxy.knowsJob = { AudioJobs[it] != null || videoJobs.containsKey(it) || jobStore?.get(it) != null }
+    }
     private val progress = ConcurrentHashMap<String, JobProgress>()
 private val batchState = ConcurrentHashMap<String, BatchState>()
     private val videoJobs = ConcurrentHashMap<String, VideoJob>()
@@ -508,7 +511,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         jobStore?.finish(id, "error")
     }
 
-    fun start(wait: Boolean = false): CIOApplicationEngine {
+    fun start(wait: Boolean = false, port: Int = SERVER_PORT): CIOApplicationEngine {
 // Loopback unless a bearer token is configured (ApiBind): an open API on
         // 0.0.0.0 would let any LAN device run inference or code surfaces.
         val interrupted = jobStore?.markInterrupted() ?: 0
@@ -517,7 +520,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 ConsoleLogger.Level.WARN, "jobs",
                 "$interrupted running job(s) marked interrupted after restart")
         }
-        val eng = embeddedServer(CIO, host = ApiBind.hostFor(AppConfig.authToken), port = SERVER_PORT) { module() }
+        val eng = embeddedServer(CIO, host = ApiBind.hostFor(AppConfig.authToken), port = port) { module() }
         engine = eng
         eng.start(wait = wait)
         return eng
@@ -741,26 +744,36 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         // The mode is read per request, so changing it needs no server restart.
         run {
             intercept(io.ktor.server.application.ApplicationCallPipeline.Call) {
-                if (!RemoteProxy.shouldForward(call.request.path())) return@intercept
-                val outcome = RemoteProxy.forward(call)
-                when (outcome.status) {
-                    RemoteProxy.ForwardStatus.FORWARDED -> finish()
-                    RemoteProxy.ForwardStatus.FAILED -> {
-                        if (RemoteProxy.isRemoteMode()) {
+                // A phone voice or a phone file can be asked for in every mode.
+                if (call.request.queryParameters["on"] == "phone") return@intercept
+                val path = call.request.path()
+                if (!RemoteProxy.shouldForward(path, call.request.httpMethod.value)) return@intercept
+                val outcome = RemoteProxy.forward(call, appContext?.cacheDir ?: downloader.modelsDir())
+                try {
+                    when (outcome.status) {
+                        RemoteProxy.ForwardStatus.FORWARDED -> finish()
+                        RemoteProxy.ForwardStatus.FAILED -> {
                             // Explicit remote mode must not silently run on
                             // the phone when the PC is unreachable.
-                            call.respond(
-                                HttpStatusCode.BadGateway,
-                                jsonOf(
-                                    "error" to "remote server unavailable",
-                                    "detail" to (outcome.error ?: AppConfig.activeBaseUrl()),
-                                ),
-                            )
-                            finish()
+                            if (RemoteProxy.isRemoteMode() || RemoteProxy.isPcOnly(path)) {
+                                call.respond(
+                                    HttpStatusCode.BadGateway,
+                                    jsonOf(
+                                        "error" to "remote server unavailable",
+                                        "detail" to (outcome.error ?: AppConfig.activeBaseUrl()),
+                                    ),
+                                )
+                                finish()
+                            } else {
+                                // Auto mode keeps the local fallback, with the same request body.
+                                outcome.replay(call)
+                                proceed()
+                            }
                         }
-                        // Auto mode keeps the local fallback.
+                        RemoteProxy.ForwardStatus.NOT_CONFIGURED -> Unit
                     }
-                    RemoteProxy.ForwardStatus.NOT_CONFIGURED -> Unit
+                } finally {
+                    outcome.close()
                 }
             }
         }
@@ -1365,23 +1378,13 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     call.respond(HttpStatusCode.BadGateway, jsonOf("error" to "runtime download failed: ${e.message}"))
                 }
             }
-            // Blender runs on the PC: forward when a PC server is set, else 503.
-            get("/v1/blender/status") { call.forwardBlender("GET", call.request.uri) }
-            get("/v1/blender/scene") { call.forwardBlender("GET", call.request.uri) }
-            get("/v1/blender/objects") { call.forwardBlender("GET", call.request.uri) }
-            get("/v1/3d/formats") { call.forwardBlender("GET", call.request.uri) }
-            post("/v1/blender/execute") {
-                call.forwardBlender("POST", "/v1/blender/execute", call.receiveText())
+            // 3D models are built on the PC: forward when a PC server is set, else 503.
+            get("/v1/3d/status") { call.forwardToPc("GET", "/v1/3d/status") }
+            post("/v1/3d/generate") {
+                call.forwardToPc("POST", "/v1/3d/generate", call.receiveText(), ApiClient.LONG_MS)
             }
-            post("/v1/blender/screenshot") {
-                call.forwardBlender("POST", "/v1/blender/screenshot", call.receiveText())
-            }
-            post("/v1/blender/import") {
-                call.forwardBlender("POST", "/v1/blender/import", call.receiveText())
-            }
-            post("/v1/blender/export") {
-                call.forwardBlender("POST", "/v1/blender/export", call.receiveText())
-            }
+            post("/v1/3d/open") { call.forwardToPc("POST", "/v1/3d/open", call.receiveText()) }
+            post("/v1/3d/send") { call.forwardToPc("POST", "/v1/3d/send", call.receiveText()) }
             get("/v1/models/find") {
                 val q = call.request.queryParameters["q"] ?: ""
                 val limit = (call.request.queryParameters["limit"] ?: "15").toIntOrNull() ?: 15
@@ -2228,6 +2231,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 var n = 1
                 var size = "512x512"
                 var quality = "medium"
+                var strength = 0.75f
                 var requestId = ""
                 var model = ""
                 var hasImage = false
@@ -2239,6 +2243,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                             "n" -> n = part.value.toIntOrNull() ?: 1
                             "size" -> size = part.value
                             "quality" -> quality = part.value
+                            "strength" -> strength = part.value.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0.05f, 1f) ?: strength
                             "request_id" -> requestId = part.value
                             "model" -> model = part.value
                         }
@@ -2292,7 +2297,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                         finally { manager.setLoading(modelId, false) }
                     }
                     LcmOnnxEngine.img2img(
-                        src, prompt, steps = steps, size = maxOf(w, h).coerceAtMost(512),
+                        src, prompt, strength = strength, steps = steps, size = maxOf(w, h).coerceAtMost(512),
                         seed = seed,
                     )
                 }
@@ -2688,6 +2693,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 val elapsed = (System.currentTimeMillis() - t0) / 1000.0
                 call.respond(jsonOf(
                     "caption" to caption,
+                    "text" to caption,
                     "outputs" to outputList(storeText(caption, rid, ".txt",
                         mapOf("elapsed" to elapsed, "engine" to "smolvlm-llama"))),
                     "elapsed" to elapsed,
@@ -3409,24 +3415,24 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         }
     }
 
-    private suspend fun io.ktor.server.application.ApplicationCall.forwardBlender(
+    private suspend fun io.ktor.server.application.ApplicationCall.forwardToPc(
         method: String,
         path: String,
         body: String? = null,
         timeoutMs: Int = 120_000,
     ) {
         val base = AppConfig.activeBaseUrl()
-        val pc = BlenderProxy.target(base)
+        val pc = PcProxy.target(base)
         if (pc == null) {
             respond(
                 HttpStatusCode.ServiceUnavailable,
                 jsonOf(
-                    "error" to "Blender runs on the PC",
-                    "detail" to "This Android server cannot run Blender. Configure a PC server in Settings, or use the PC Lenswright server.",
+                    "error" to "3D models are built on the PC",
+                    "detail" to "This Android server cannot run Blender or Sculta. Set a PC in Settings, or use the PC Lenswright server.",
                 ))
             return
         }
-        val (code, text) = BlenderProxy.forward(pc, method, path, body, timeoutMs)
+        val (code, text) = PcProxy.forward(pc, method, path, body, timeoutMs)
         if (code == 0) {
             respond(HttpStatusCode.BadGateway, jsonOf("error" to "PC server unreachable"))
             return
@@ -3795,7 +3801,8 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         // fallback and covers the remaining office formats.
         val simple = LwNative.extractDocument(bytes, filename)
             ?: DocumentText.extract(bytes, ext)
-        if (simple != null) {
+        // A scanned PDF has no text of its own: its pages go to OCR below.
+        if (simple != null && (ext != "pdf" || simple.text.isNotBlank())) {
             call.respond(jsonOf(
                 "text" to simple.text,
                 "method" to simple.method,
@@ -3878,7 +3885,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                         null
                     }
                     if (!pageText.isNullOrBlank()) {
-                        parts.add("--- Page ${i + 1} ---\\n${pageText.trim()}")
+                        parts.add("--- Page ${i + 1} ---\n${pageText.trim()}")
                     }
                 }
                 renderer.close()
@@ -3886,7 +3893,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             } finally {
                 tmpPdf.delete()
             }
-            val text = parts.joinToString("\\n\\n")
+            val text = parts.joinToString("\n\n")
             call.respond(jsonOf("text" to text, "method" to "pdf-ocr", "pages" to pages, "filename" to filename, "engine" to "litertlm-xiaomi-ocr-0"))
             return
         }
@@ -4473,6 +4480,10 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             // Fail now, not after the upload was accepted.
             val model = audioModel(req)
             requireModelReady(model)
+            if (translation) cannotTranslate(model)?.let {
+                call.respond(HttpStatusCode.BadRequest, jsonOf("error" to it, "detail" to it))
+                return
+            }
 
             val id = req.requestId.takeIf { it.isNotEmpty() && AudioJobs[it] == null }
                 ?: ("asr-" + UUID.randomUUID().toString().replace("-", "").take(12))
@@ -4491,6 +4502,16 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             respondTranscript(call, req, job)
         } finally {
             if (!handedOver) req.file.delete()
+        }
+    }
+
+    /** Only Whisper translates; the others would return the original text as if it were a translation. */
+    private fun cannotTranslate(model: String): String? {
+        val dir = downloader.modelDir(model)
+        return when {
+            MiniCpmEngine.findModelFiles(dir) != null -> "Qwen3-ASR cannot translate. Choose a Whisper model."
+            SherpaAsrEngine.files(dir) != null -> "Parakeet cannot translate. Choose a Whisper model."
+            else -> null
         }
     }
 

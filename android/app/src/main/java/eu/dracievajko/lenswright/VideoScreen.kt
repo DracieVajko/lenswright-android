@@ -47,7 +47,7 @@ class VideoScreen(app: MainActivity, root: View) : Screen(app, root) {
             cancel.isEnabled = false
             status.setText(R.string.video_stopping)
             val id = jobId
-            app.lifecycleScope.launch(Dispatchers.IO) { ApiClient.post("${ApiClient.base()}/v1/tasks/$id/cancel", JSONObject(), 15_000) }
+            app.lifecycleScope.launch(Dispatchers.IO) { ApiClient.post("${ApiClient.PHONE}/v1/tasks/$id/cancel", JSONObject(), 15_000) }
         }
         showRunning(false)
     }
@@ -68,7 +68,7 @@ class VideoScreen(app: MainActivity, root: View) : Screen(app, root) {
         val source = video ?: return toast(R.string.pick_video_first)
         if (!speech.isChecked && !screenText.isChecked) return toast(R.string.video_choose_output)
         out.text = ""
-        app.job(start, status, R.string.working_video_upload) {
+        app.job(start, status, R.string.working_video_upload, phone = true) {
             val spoken = language.choice
             val fields = mapOf(
                 "mode" to if (speech.isChecked && screenText.isChecked) "transcript+ocr" else if (speech.isChecked) "transcript" else "ocr",
@@ -82,7 +82,7 @@ class VideoScreen(app: MainActivity, root: View) : Screen(app, root) {
                 "dedupe" to "true", "dedupe_threshold" to "6", "ocr_min_chars" to "3",
                 "ocr_max_side" to "960", "ocr_max_tokens" to "512")
             val reply = withContext(Dispatchers.IO) {
-                ApiClient.upload("${ApiClient.base()}/v1/video/analyze", fields, source.name, "video/*") {
+                ApiClient.upload("${ApiClient.PHONE}/v1/video/analyze", fields, source.name, "video/*") {
                     app.contentResolver.openInputStream(source.uri)
                 }
             }
@@ -99,7 +99,7 @@ class VideoScreen(app: MainActivity, root: View) : Screen(app, root) {
         follower = app.lifecycleScope.launch {
             var silent = 0
             while (true) {
-                val reply = withContext(Dispatchers.IO) { ApiClient.get("${ApiClient.base()}/v1/tasks/$id", 30_000, quiet = true) }
+                val reply = withContext(Dispatchers.IO) { ApiClient.get("${ApiClient.PHONE}/v1/tasks/$id", 30_000, quiet = true) }
                 val job = reply.takeIf { it.ok }?.json
                 if (job == null) {
                     // The server may be busy for a moment, but a restarted one no longer knows the job.

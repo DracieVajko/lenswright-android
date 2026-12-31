@@ -137,6 +137,26 @@ object AppConfig {
         pcToken = token
     }
 
+    /**
+     * Every provider keeps its own address, key and model. With one shared
+     * set, a key for one service would be sent to the next one chosen.
+     */
+    fun selectProvider(p: SharedPreferences, key: String) {
+        if (key == llmProvider) return
+        val own = listOf(KEY_LLM_BASE_URL to llmBaseUrl, KEY_LLM_API_KEY to llmApiKey, KEY_LLM_MODEL to llmModel)
+        val edit = p.edit()
+        // "Off" has nothing of its own; what the provider before it had stays under that provider.
+        if (llmProvider != LlmProvider.NONE.key) own.forEach { (name, value) -> edit.putString("$name.$llmProvider", value) }
+        val next = own.map { (name, _) -> p.getString("$name.$key", "").orEmpty() }
+        own.zip(next).forEach { (old, value) -> edit.putString(old.first, value) }
+        own.forEach { (name, _) -> edit.remove("$name.$key") }
+        edit.putString(KEY_LLM_PROVIDER, key).apply()
+        llmProvider = key
+        llmBaseUrl = next[0]
+        llmApiKey = next[1]
+        llmModel = next[2]
+    }
+
     fun selectProfile(p: SharedPreferences, id: String) {
         activeEndpointId = id
         p.edit().putString(KEY_ACTIVE_PROFILE, id).apply()
@@ -190,14 +210,33 @@ object AppConfig {
 }
 
 /** Where transcripts can be sent for clean-up. [NONE] never makes a request. */
-enum class LlmProvider(val key: String, val defaultBaseUrl: String) {
-    NONE("none", ""),
-    OPENAI("openai", "https://api.openai.com/v1"),
-    MISTRAL("mistral", "https://api.mistral.ai/v1"),
-    CUSTOM("custom", "");
+enum class LlmProvider(val key: String, val label: String, private val address: String, private val port: Int = 0) {
+    NONE("none", "", ""),
+    // Programs on the PC, in the same order and with the same ports as in the PC version.
+    UNSLOTH("unsloth", "Unsloth", "", 8888),
+    LM_STUDIO("lmstudio", "LM Studio", "", 1234),
+    OLLAMA("ollama", "Ollama", "", 11434),
+    LLAMA_CPP("llamacpp", "llama.cpp", "", 8080),
+    COLIBRI("colibri", "Colibri", "", 8000),
+    STRATA("strata", "Strata", "", 47831),
+    OPENAI("openai", "OpenAI", "https://api.openai.com/v1"),
+    ANTHROPIC("anthropic", "Anthropic", "https://api.anthropic.com/v1"),
+    MISTRAL("mistral", "Mistral", "https://api.mistral.ai/v1"),
+    GEMINI("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    CUSTOM("custom", "", "");
+
+    /** Runs on the user's PC, not in the phone and not online. */
+    val onPc: Boolean get() = port != 0
+
+    /** The usual address. A program on the PC is looked for on the PC from the connection settings. */
+    fun usualUrl(pc: String = AppConfig.activeBaseUrl()): String {
+        if (!onPc) return address
+        val host = runCatching { URI(pc.trim()).host }.getOrNull().orEmpty()
+        return if (host.isEmpty()) "" else "http://$host:$port/v1"
+    }
 
     companion object {
-        /** Unknown and retired keys ("gemma", "gemini", "pc") never worked: treat as off. */
+        /** Unknown and retired keys ("gemma", "pc") never worked: treat as off. */
         fun fromKey(key: String?): LlmProvider = entries.firstOrNull { it.key == key } ?: NONE
     }
 }
