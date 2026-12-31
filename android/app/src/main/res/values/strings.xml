@@ -694,4 +694,13 @@
     <item>sharp</item>
     <item>atmospheric</item>
 </string-array>
+    <!-- temporary files -->
+    <string name="set_remove_temp">Remove temporary files</string>
+    <string name="temp_measuring">Measuring…</string>
+    <string name="temp_size">Temporary files take %1$s.</string>
+    <string name="temp_busy">Wait until the running work ends.</string>
+    <string name="temp_confirm_title">Remove temporary files?</string>
+    <string name="temp_confirm_message">%1$s will be freed. Models, settings and outputs stay. This cannot be undone.</string>
+    <string name="temp_freed">Freed %1$s.</string>
+    <string name="temp_freed_some">Freed %1$s. Some files are in use and stayed.</string>
 </resources>

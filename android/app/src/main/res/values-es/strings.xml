@@ -629,4 +629,13 @@
     <string name="working_upscale">Ampliando la imagen…</string>
     <string name="working_video_upload">Preparando el vídeo…</string>
     <string name="working_voice">Preparando la voz…</string>
+    <!-- temporary files -->
+    <string name="set_remove_temp">Eliminar archivos temporales</string>
+    <string name="temp_measuring">Midiendo…</string>
+    <string name="temp_size">Los archivos temporales ocupan %1$s.</string>
+    <string name="temp_busy">Espera a que termine el trabajo en curso.</string>
+    <string name="temp_confirm_title">¿Eliminar archivos temporales?</string>
+    <string name="temp_confirm_message">Se liberarán %1$s. Los modelos, ajustes y resultados se quedan. No se puede deshacer.</string>
+    <string name="temp_freed">Liberado %1$s.</string>
+    <string name="temp_freed_some">Liberado %1$s. Algunos archivos están en uso y se han quedado.</string>
 </resources>

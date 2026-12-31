@@ -629,4 +629,13 @@
     <string name="working_upscale">Kép nagyítása…</string>
     <string name="working_video_upload">Videó előkészítése…</string>
     <string name="working_voice">Felolvasás előkészítése…</string>
+    <!-- temporary files -->
+    <string name="set_remove_temp">Ideiglenes fájlok eltávolítása</string>
+    <string name="temp_measuring">Mérés…</string>
+    <string name="temp_size">Az ideiglenes fájlok %1$s helyet foglalnak.</string>
+    <string name="temp_busy">Várjon, amíg a futó munka véget ér.</string>
+    <string name="temp_confirm_title">Eltávolítja az ideiglenes fájlokat?</string>
+    <string name="temp_confirm_message">%1$s szabadul fel. A modellek, beállítások és eredmények megmaradnak. Ez nem vonható vissza.</string>
+    <string name="temp_freed">%1$s felszabadítva.</string>
+    <string name="temp_freed_some">%1$s felszabadítva. Néhány fájl használatban van, és megmaradt.</string>
 </resources>

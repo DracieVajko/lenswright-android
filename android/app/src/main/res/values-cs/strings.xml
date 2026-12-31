@@ -629,4 +629,13 @@
     <string name="working_upscale">Zvětšuji obrázek…</string>
     <string name="working_video_upload">Připravuji video…</string>
     <string name="working_voice">Připravuji řeč…</string>
+    <!-- temporary files -->
+    <string name="set_remove_temp">Odstranit dočasné soubory</string>
+    <string name="temp_measuring">Měří se…</string>
+    <string name="temp_size">Dočasné soubory zabírají %1$s.</string>
+    <string name="temp_busy">Počkejte, až běžící práce skončí.</string>
+    <string name="temp_confirm_title">Odstranit dočasné soubory?</string>
+    <string name="temp_confirm_message">Uvolní se %1$s. Modely, nastavení a výsledky zůstanou. Nelze to vrátit zpět.</string>
+    <string name="temp_freed">Uvolněno %1$s.</string>
+    <string name="temp_freed_some">Uvolněno %1$s. Některé soubory se používají a zůstaly.</string>
 </resources>

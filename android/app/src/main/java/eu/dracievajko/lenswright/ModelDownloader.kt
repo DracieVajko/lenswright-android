@@ -139,6 +139,8 @@ class ModelDownloader(private val ctx: Context) {
 
     fun isDownloading(assetId: String): Boolean = jobs.containsKey(assetId)
 
+    fun anyDownloading(): Boolean = jobs.isNotEmpty()
+
 // ---------- installation ----------
 
     fun enqueue(asset: ModelAsset) {

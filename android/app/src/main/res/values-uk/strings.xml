@@ -629,4 +629,13 @@
     <string name="working_upscale">Збільшення зображення…</string>
     <string name="working_video_upload">Підготовка відео…</string>
     <string name="working_voice">Підготовка озвучення…</string>
+    <!-- temporary files -->
+    <string name="set_remove_temp">Видалити тимчасові файли</string>
+    <string name="temp_measuring">Вимірювання…</string>
+    <string name="temp_size">Тимчасові файли займають %1$s.</string>
+    <string name="temp_busy">Зачекайте, доки поточна робота завершиться.</string>
+    <string name="temp_confirm_title">Видалити тимчасові файли?</string>
+    <string name="temp_confirm_message">Буде звільнено %1$s. Моделі, налаштування й результати залишаться. Це не можна скасувати.</string>
+    <string name="temp_freed">Звільнено %1$s.</string>
+    <string name="temp_freed_some">Звільнено %1$s. Деякі файли використовуються й залишилися.</string>
 </resources>

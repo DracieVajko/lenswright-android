@@ -629,4 +629,13 @@
     <string name="working_upscale">Powiększam obraz…</string>
     <string name="working_video_upload">Przygotowuję wideo…</string>
     <string name="working_voice">Przygotowuję mowę…</string>
+    <!-- temporary files -->
+    <string name="set_remove_temp">Usuń pliki tymczasowe</string>
+    <string name="temp_measuring">Mierzenie…</string>
+    <string name="temp_size">Pliki tymczasowe zajmują %1$s.</string>
+    <string name="temp_busy">Poczekaj, aż trwająca praca się skończy.</string>
+    <string name="temp_confirm_title">Usunąć pliki tymczasowe?</string>
+    <string name="temp_confirm_message">Zostanie zwolnione %1$s. Modele, ustawienia i wyniki zostają. Tego nie można cofnąć.</string>
+    <string name="temp_freed">Zwolniono %1$s.</string>
+    <string name="temp_freed_some">Zwolniono %1$s. Niektóre pliki są używane i zostały.</string>
 </resources>
