@@ -45,6 +45,8 @@ class SettingsScreen(
         fun confirmDeleteOutputs()
         fun confirmDeleteModels()
         fun storageSummary(): Pair<String, String>
+        fun confirmRemoveTemp()
+        fun tempSummary(): String
     }
 
     private val prefs = AppConfig.prefs(activity)
@@ -211,6 +213,7 @@ class SettingsScreen(
         val (outputs, models) = listener.storageSummary()
         row(R.string.set_delete_outputs, outputs, danger = true) { listener.confirmDeleteOutputs() }
         row(R.string.set_delete_models, models, danger = true) { listener.confirmDeleteModels() }
+        row(R.string.set_remove_temp, listener.tempSummary()) { listener.confirmRemoveTemp() }
     }
 
     /** Leave the page: stop a running download. */

@@ -498,12 +498,53 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        override fun tempSummary(): String {
+            if (workRunning()) return getString(R.string.temp_busy)
+            val size = tempSize ?: return getString(R.string.temp_measuring).also { measureTemp() }
+            return getString(R.string.temp_size, Format.size(size.bytes))
+        }
+
+        override fun confirmRemoveTemp() {
+            if (workRunning()) return toast(getString(R.string.temp_busy))
+            val size = tempSize ?: return measureTemp()
+            if (size.items == 0) return toast(getString(R.string.nothing_to_delete))
+            confirmDelete(getString(R.string.temp_confirm_title),
+                getString(R.string.temp_confirm_message, Format.size(size.bytes))) {
+                lifecycleScope.launch {
+                    val freed = withContext(Dispatchers.IO) { TempFiles.clean(cacheDir, tempRoots(), tempBefore()) }
+                    toast(getString(if (freed.skipped > 0) R.string.temp_freed_some else R.string.temp_freed,
+                        Format.size(freed.bytes)))
+                    tempSize = null
+                    settings.render()
+                }
+            }
+        }
+
         override fun storageSummary(): Pair<String, String> {
             val (count, bytes) = OutputStore.total(this@MainActivity)
             val ids = installedModelIds()
             val models = ids.sumOf { downloader.installedSizeMb(it) } * 1_000_000
             return getString(R.string.files_and_size, count, Format.size(bytes)) to
                 getString(R.string.models_and_size, ids.size, Format.size(models))
+        }
+    }
+
+    // ------------------------------------------------------- temporary files
+
+    @Volatile private var tempSize: TempFiles.Report? = null
+
+    private fun tempRoots() = listOf(downloader.modelsDir(), java.io.File(filesDir, "runtime-packs"))
+
+    private fun tempBefore() = System.currentTimeMillis() - TempFiles.MANUAL_AGE_MS
+
+    /** Work that may still write temporary files. */
+    private fun workRunning() =
+        AppGraph.manager.status().active > 0 || LongTranscriber.isRunning || downloader.anyDownloading()
+
+    private fun measureTemp() {
+        lifecycleScope.launch {
+            tempSize = withContext(Dispatchers.IO) { TempFiles.measure(cacheDir, tempRoots(), tempBefore()) }
+            settings.render()
         }
     }
 

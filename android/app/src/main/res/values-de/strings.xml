@@ -629,4 +629,13 @@
     <string name="working_upscale">Bild wird vergrößert…</string>
     <string name="working_video_upload">Video wird vorbereitet…</string>
     <string name="working_voice">Sprachausgabe wird vorbereitet…</string>
+    <!-- temporary files -->
+    <string name="set_remove_temp">Temporäre Dateien entfernen</string>
+    <string name="temp_measuring">Wird gemessen…</string>
+    <string name="temp_size">Temporäre Dateien belegen %1$s.</string>
+    <string name="temp_busy">Warten Sie, bis die laufende Arbeit endet.</string>
+    <string name="temp_confirm_title">Temporäre Dateien entfernen?</string>
+    <string name="temp_confirm_message">%1$s werden freigegeben. Modelle, Einstellungen und Ergebnisse bleiben. Das kann nicht rückgängig gemacht werden.</string>
+    <string name="temp_freed">%1$s freigegeben.</string>
+    <string name="temp_freed_some">%1$s freigegeben. Einige Dateien werden verwendet und sind geblieben.</string>
 </resources>
