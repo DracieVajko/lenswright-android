@@ -104,6 +104,64 @@ class RemoteProxyTest {
         assertEquals(emptyList<String>(), leftovers())
     }
 
+    @Test fun aCancelledUploadStopsAndThePhoneDoesNotTakeItOver() {
+        val received = java.util.concurrent.atomic.AtomicLong()
+        val ended = java.util.concurrent.CountDownLatch(1)
+        val ports = java.util.concurrent.CompletableFuture<Pair<Int, Int>>()
+        val left = java.util.concurrent.atomic.AtomicBoolean(false)
+        val closed = java.util.concurrent.CountDownLatch(1)
+        val before = HangUp.find
+        // A PC on a slow network: it answers the probe and then reads little by little.
+        val slow = ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
+        val reader = Thread {
+            runCatching {
+                slow.accept().use { socket ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = socket.getInputStream().read(buffer)
+                        if (read < 0) break
+                        received.addAndGet(read.toLong())
+                        Thread.sleep(20)
+                    }
+                }
+            }
+            ended.countDown()
+        }.apply { isDaemon = true; start() }
+        try {
+            HangUp.find = { local, remote ->
+                ports.complete(local to remote)
+                object : HangUp.Line {
+                    override fun left() = left.get()
+                    override fun close() = closed.countDown()
+                }
+            }
+            AppConfig.endpointProfilesJson = EndpointProfiles.encode(
+                listOf(EndpointProfile(name = "PC", baseUrl = "http://127.0.0.1:${slow.localPort}")))
+            AppConfig.connectionMode = "remote"
+            val size = 40_000_000
+            val caller = java.net.Socket("127.0.0.1", phoneUrl.substringAfterLast(':').toInt())
+            caller.getOutputStream().apply {
+                write("POST /v1/images/colorize HTTP/1.1\r\nHost: ${phoneUrl.removePrefix("http://")}\r\nContent-Type: application/json\r\nContent-Length: $size\r\nConnection: close\r\n\r\n".toByteArray())
+                write(ByteArray(size))
+                flush()
+            }
+            val seenPorts = ports.get(20, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(phoneUrl.substringAfterLast(':').toInt() to caller.localPort, seenPorts)
+            assertEquals("the upload has started", 1, leftovers().size)
+            caller.close()
+            left.set(true)
+            assertTrue("the connection to the PC ended", ended.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue("sent ${received.get()}", received.get() < size)
+            assertTrue(closed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            for (i in 1..50) if (leftovers().isNotEmpty()) Thread.sleep(100)
+            assertEquals(emptyList<String>(), leftovers())
+        } finally {
+            HangUp.find = before
+            slow.close()
+            reader.join(2000)
+        }
+    }
+
     @Test fun anEmptyPictureIsStillReportedByThePhone() {
         val reply = ApiClient.post("$phoneUrl/v1/images/colorize", JSONObject())
         assertEquals(400, reply.code)

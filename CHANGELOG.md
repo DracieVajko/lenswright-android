@@ -25,6 +25,7 @@
 
 - If the app is ended in the middle of a transcription, the finished part appears in
   Download/Lenswright at the next start and the copy of the recording is deleted.
+- Work for the PC that you cancel stops at once. Until now the phone sent the whole file.
 - A long transcription ended without a file: the app stopped waiting after 20 minutes,
   freed the model between parts and saved nothing until the end.
 - With a connected PC, work longer than 10 seconds could end with an error. In the mode

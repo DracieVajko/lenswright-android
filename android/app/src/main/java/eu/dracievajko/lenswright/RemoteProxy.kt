@@ -14,17 +14,23 @@ import io.ktor.server.request.uri
 import io.ktor.server.response.respondBytes
 import io.ktor.util.cio.readChannel
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Forwards requests to a remote PC server when the app is in remote mode.
@@ -171,6 +177,27 @@ object RemoteProxy {
         }
     }
 
+    /** The answer of the PC. When the caller hangs up, the connection to the PC ends too. */
+    private suspend fun untilHangUp(call: ApplicationCall, toPc: Call): Triple<Int, String?, ByteArray> = coroutineScope {
+        val left = AtomicBoolean(false)
+        val watch = launch(Dispatchers.IO) {
+            HangUp.await(call.request.local.localPort, call.request.local.remotePort)
+            left.set(true)
+            toPc.cancel()
+        }
+        try {
+            runInterruptible(Dispatchers.IO) {
+                toPc.execute().use { Triple(it.code, it.header(HttpHeaders.ContentType), it.body!!.bytes()) }
+            }
+        } catch (e: IOException) {
+            // Not a failure of the PC: the phone must not take the work over for nobody.
+            if (left.get()) throw CancellationException("the caller has hung up")
+            throw e
+        } finally {
+            watch.cancel()
+        }
+    }
+
     /** Forward a request to the remote PC server. The caller closes the outcome. */
     suspend fun forward(call: ApplicationCall, tempDir: File): ForwardOutcome {
         val host = AppConfig.activeBaseUrl()
@@ -204,16 +231,13 @@ object RemoteProxy {
                 if (pcToken.isNotBlank()) header(HttpHeaders.Authorization, "Bearer $pcToken")
                 method(method.value, body?.asRequestBody(call.request.headers[HttpHeaders.ContentType]?.toMediaTypeOrNull()))
             }.build()
-            // Interruptible: when the caller hangs up, the connection to the PC ends too.
-            val answer = runInterruptible(Dispatchers.IO) {
-                client.newCall(request).execute().use { Triple(it.code, it.header(HttpHeaders.ContentType), it.body!!.bytes()) }
-            }
+            val answer = untilHangUp(call, client.newCall(request))
             if (auto && !isPcOnly(call.request.path()) && phoneTakesOver(answer.first, answer.third)) {
                 keep = true
                 return ForwardOutcome(ForwardStatus.FAILED, "the PC does not have ${call.request.path()}", body)
             }
             answer
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "forward failed: ${e.message}", e)
