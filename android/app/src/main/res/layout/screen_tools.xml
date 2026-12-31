@@ -150,6 +150,32 @@
                         android:gravity="top|start" />
                 </com.google.android.material.textfield.TextInputLayout>
 
+                <com.google.android.material.textfield.TextInputLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_m"
+                    android:hint="@string/cad_size">
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/cadSize"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:inputType="number" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <TextView
+                    style="@style/LenswrightText.Label"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_m"
+                    android:text="@string/cad_engine" />
+
+                <Spinner
+                    android:id="@+id/cadEngine"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_xs"
+                    android:contentDescription="@string/cad_engine" />
+
                 <TextView
                     style="@style/LenswrightText.Label"
                     android:layout_width="match_parent"
@@ -180,6 +206,30 @@
                     android:layout_marginTop="@dimen/space_s"
                     android:accessibilityLiveRegion="polite"
                     android:freezesText="true" />
+
+                <LinearLayout
+                    android:id="@+id/cadResult"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="@dimen/space_m"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+                    <ImageView
+                        android:id="@+id/cadImage"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:adjustViewBounds="true"
+                        android:contentDescription="@string/desc_result" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCadSave"
+                        style="@style/LenswrightButton.Tonal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="@dimen/space_m"
+                        android:text="@string/cad_save"
+                        app:icon="@drawable/ic_download" />
+                </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

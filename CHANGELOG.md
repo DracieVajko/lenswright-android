@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased
+
+### What you will notice
+
+- Transcribe takes several recordings or a whole folder at once, shows the text as it
+  grows and has a Stop button. The recordings are only read.
+- Long recordings are saved part by part. If something stops the work, the finished
+  part is in Files and in Download/Lenswright as `...-partial.txt`.
+- Transcripts are named after the recording.
+- The model list offers only models that the app can download itself.
+- A warning when Qwen3-ASR does not know the chosen language (Slovak, Ukrainian).
+- 3D model: a choice of Blender or Sculta, the longest side in mm, a picture of the
+  result and a button that saves the GLB or STL file in the phone.
+- Text editing knows the same programs as the PC version: Unsloth, LM Studio, Ollama,
+  llama.cpp, Colibri, Strata, OpenAI, Anthropic, Mistral, Gemini or another server. It
+  lists their models and tests the connection. Each one keeps its own key.
+- Edit: change the whole picture, or repair an old photo on the PC. Describe takes a
+  question. Enlarge and Describe take a whole folder.
+- Read aloud lists the voices of the phone and of the PC separately.
+- Models that need an engine the app does not contain are no longer offered.
+
+### Fixed
+
+- If the app is ended in the middle of a transcription, the finished part appears in
+  Download/Lenswright at the next start and the copy of the recording is deleted.
+- Work for the PC that you cancel stops at once. Until now the phone sent the whole file.
+- A long transcription ended without a file: the app stopped waiting after 20 minutes,
+  freed the model between parts and saved nothing until the end.
+- With a connected PC, work longer than 10 seconds could end with an error. In the mode
+  "In the PC, if it answers" the phone now also takes over what the PC does not have.
+- A key for a text service is no longer sent over plain `http://` to another computer.
+- Another app in the phone could make the server send the access code of the PC to a
+  different computer. Redirects no longer carry the key of a text service either.
+- `/v1/audio/translations` returned the original text with Qwen3-ASR and Parakeet; it
+  now answers that only Whisper translates.
+- A scanned PDF gave an empty text; its pages are now read with OCR, with a new line
+  between them instead of `\n`.
+- The API no longer lists `/v1/blender/*` and `/v1/3d/formats`, which the PC does not
+  have. It passes on `/v1/3d/status`, `generate`, `open` and `send`.
+- Whisper did not use the fast instructions of the processor.
+- Qwen3-ASR in full precision looked frozen, because the engine had no ARM code for its
+  number format. It also saves its text now and has no 15-minute limit.
+- A build from a fresh clone: `fetch_third_party.ps1` could leave the wrong version of
+  llama.cpp without an error (paths too long for Windows), `build_llama_omni.ps1` stopped
+  in Windows PowerShell 5.1, and the README did not mention `ANDROID_HOME`.
+- The engines no longer contain the folder they were built in, so their SHA-256 is the
+  same on every computer.
+- All native libraries and engines are aligned for phones with 16 kB memory pages. ONNX
+  Runtime is now 1.22.0.
+
 ## 0.9.4
 
 ### What you will notice

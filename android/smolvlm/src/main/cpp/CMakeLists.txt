@@ -8,6 +8,10 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(smolvlm LANGUAGES C CXX)
 
+# Phones with 16 kB memory pages load only libraries aligned to 16 kB. NDK 27 still
+# aligns to 4 kB by default. Must stay above add_subdirectory to reach every library.
+add_link_options("-Wl,-z,max-page-size=16384")
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)

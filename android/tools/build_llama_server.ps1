@@ -63,16 +63,27 @@ target_compile_features(lwllama PRIVATE cxx_std_17)
     [IO.File]::WriteAllText($serverCmake, $cmakeText)
 }
 
+# Without this the library contains the full path of $WorkDir (with the user name)
+# and its SHA-256 is different on every computer.
+$source = (Get-Item $WorkDir).FullName.Replace("\", "/")
+# The same for our own source file, which is outside $WorkDir.
+$own = (Resolve-Path (Join-Path $PSScriptRoot "..\app\src\main\cpp")).Path.Replace("\", "/")
+$flags = "-ffile-prefix-map=$source=. -ffile-prefix-map=$own=."
+
+# ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES aligns the file for phones with 16 kB memory pages.
 & "$cmakeBin\cmake.exe" -S $WorkDir -B $build -G Ninja `
     -DCMAKE_MAKE_PROGRAM="$cmakeBin\ninja.exe" `
     -DCMAKE_TOOLCHAIN_FILE="$ndk\build\cmake\android.toolchain.cmake" `
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 `
+    -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON `
+    "-DCMAKE_C_FLAGS=$flags" "-DCMAKE_CXX_FLAGS=$flags" `
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF `
     -DLLAMA_CURL=OFF -DLLAMA_OPENSSL=OFF -DGGML_OPENMP=OFF `
     -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF `
     -DLLAMA_BUILD_SERVER=ON `
     -DCMAKE_HAVE_LIBC_PTHREAD=1
 & "$cmakeBin\ninja.exe" -C $build lwllama
+if ($LASTEXITCODE -ne 0) { throw "building liblwllama.so failed" }
 
 $strip = Join-Path $ndk "toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-strip.exe"
 New-Item -ItemType Directory -Force $OutDir | Out-Null

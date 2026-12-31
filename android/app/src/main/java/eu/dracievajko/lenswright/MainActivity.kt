@@ -515,7 +515,7 @@ class MainActivity : AppCompatActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // Freeing a native engine under a running request would crash the app.
-        if (AppGraph.manager.status().active > 0) return
+        if (AppGraph.manager.status().active > 0 || LongTranscriber.isRunning) return
         val everything = when (level) {
             TRIM_MEMORY_UI_HIDDEN, TRIM_MEMORY_RUNNING_LOW -> false
             TRIM_MEMORY_RUNNING_CRITICAL, TRIM_MEMORY_BACKGROUND, TRIM_MEMORY_MODERATE, TRIM_MEMORY_COMPLETE -> true

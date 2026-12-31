@@ -1,0 +1,26 @@
+diff --git a/ggml/src/ggml-cpu/vec.cpp b/ggml/src/ggml-cpu/vec.cpp
+index 67b6b05..d3793cf 100644
+--- a/ggml/src/ggml-cpu/vec.cpp
++++ b/ggml/src/ggml-cpu/vec.cpp
+@@ -252,6 +252,21 @@ void ggml_vec_dot_bf16(int n, float * GGML_RESTRICT s, size_t bs, ggml_bf16_t *
+         }
+         GGML_F32x4_REDUCE_4(sumf, sum[0], sum[1], sum[2], sum[3]);
+     }
++#elif defined(__ARM_NEON) && defined(__aarch64__)
++    // Without this, BF16 weights are multiplied one number at a time on ARM.
++#define LOAD(p) vreinterpretq_f32_u32(vshll_n_u16(vld1_u16((const uint16_t *)(p)), 16))
++    float32x4_t c1 = vdupq_n_f32(0);
++    float32x4_t c2 = vdupq_n_f32(0);
++    float32x4_t c3 = vdupq_n_f32(0);
++    float32x4_t c4 = vdupq_n_f32(0);
++    for (; i + 16 <= n; i += 16) {
++        c1 = vfmaq_f32(c1, LOAD(x + i),      LOAD(y + i));
++        c2 = vfmaq_f32(c2, LOAD(x + i + 4),  LOAD(y + i + 4));
++        c3 = vfmaq_f32(c3, LOAD(x + i + 8),  LOAD(y + i + 8));
++        c4 = vfmaq_f32(c4, LOAD(x + i + 12), LOAD(y + i + 12));
++    }
++    sumf += (ggml_float)vaddvq_f32(vaddq_f32(vaddq_f32(c1, c2), vaddq_f32(c3, c4)));
++#undef LOAD
+ #endif
+ 
+     for (; i < n; ++i) {

@@ -7,6 +7,10 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("lenswright-whisper")
 
+# Phones with 16 kB memory pages load only libraries aligned to 16 kB. NDK 27 still
+# aligns to 4 kB by default. Must stay above add_subdirectory to reach every library.
+add_link_options("-Wl,-z,max-page-size=16384")
+
 # The AGP Debug variant passes -O0, which makes whisper.cpp ~50x slower
 # (5 s of audio = 4 min). Force optimizations in the Debug build too.
 set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -O3")
@@ -22,6 +26,11 @@ set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 set(WHISPER_CURL OFF CACHE BOOL "" FORCE)
 set(WHISPER_SDL2 OFF CACHE BOOL "" FORCE)
+# One CPU library per processor generation, chosen on the phone. A single build
+# must fit the oldest arm64 phone, so it used none of the dot-product, FP16 or
+# I8MM instructions and a large model ran many times slower than it can.
+set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
+set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/whisper.cpp whispercpp-build)
 
 add_library(lenswright_whisper_jni SHARED whisper_jni.cpp)

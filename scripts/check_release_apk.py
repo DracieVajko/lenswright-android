@@ -3,7 +3,8 @@
     python scripts/check_release_apk.py --apk new.apk --previous Lenswright-0.9.2-android.apk
 
 Checks the application id, version, signing certificate, ABI, debug flag and
-that every native library of the previous release is still inside.
+that every native library of the previous release, or what replaced it, is
+still inside.
 """
 import argparse
 import os
@@ -16,6 +17,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "eu.odysseus.diffusion"
 CERTIFICATE = "4adbef813f13fa25ebc335970a182905635aefefbf8ca1160f08a4aa0016f613"
+# After 0.9.4 whisper.cpp has one CPU library per processor generation. All are needed:
+# without the armv8.0 one, speech recognition fails on the oldest phones.
+REPLACED = {
+    "lib/arm64-v8a/libggml-cpu.so": {
+        f"lib/arm64-v8a/libggml-cpu-android_{variant}.so"
+        for variant in ("armv8.0_1", "armv8.2_1", "armv8.2_2", "armv8.6_1")
+    },
+}
 
 
 def tool(name: str) -> list[str]:
@@ -64,7 +73,10 @@ def main() -> int:
         problems.append("the APK is debuggable")
     if {path.split("/")[1] for path in new["libraries"]} != {"arm64-v8a"}:
         problems.append("the APK must contain arm64-v8a libraries only")
-    missing = sorted(old["libraries"] - new["libraries"])
+    needed = set()
+    for library in old["libraries"]:
+        needed |= {library} if library in new["libraries"] else REPLACED.get(library, {library})
+    missing = sorted(needed - new["libraries"])
     if missing:
         problems.append("libraries of the previous release are missing: " + ", ".join(missing))
     for problem in problems:

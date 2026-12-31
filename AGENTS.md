@@ -114,6 +114,20 @@ cd android
 .\gradlew.bat :app:lintDebug
 ```
 
+## Clean installation test (mandatory)
+
+The final test of a change always runs on a clean installation. An update with
+`adb install -r` is only a quick check during work.
+
+1. Copy the user's outputs and settings to a backup folder on the PC.
+2. Move `files/models` out of the app's folder: uninstalling deletes it. Models are
+   the only thing that may be kept.
+3. `adb uninstall eu.odysseus.diffusion`, then build from a fresh copy of the source
+   with the steps in `README.md` and install that APK.
+4. Go through the first run, put the models back, compare their number and size, then
+   run the real tests.
+5. Report undocumented steps and missing dependencies, and fix them.
+
 ## Shared protocol and parity (mandatory)
 
 `shared/` is the single source of truth for the API/IPC contract and the

@@ -1,5 +1,6 @@
 package eu.dracievajko.lenswright
 
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -136,106 +137,97 @@ return null // Unsupported WAV shape, fall back to MediaCodec
     private fun decodeFileWithMediaCodec(file: File): FloatArray {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
-        val pcmBytes = mutableListOf<Byte>()
-        var sampleRate = TARGET_SAMPLE_RATE
-        var channels = 1
-
         try {
             extractor.setDataSource(file.absolutePath)
-            var audioTrackIndex = -1
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
-                if (mime.startsWith("audio/")) {
-                    audioTrackIndex = i
-                    break
-                }
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty().startsWith("audio/")
             }
-            if (audioTrackIndex == -1) {
-                lastError = "decode failed"
+            if (track == null) {
+                lastError = "the file has no sound"
                 return FloatArray(0)
             }
+            extractor.selectTrack(track)
+            val format = extractor.getTrackFormat(track)
+            val decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME).orEmpty())
+            codec = decoder
+            decoder.configure(format, null, null, 0)
+            decoder.start()
 
-            extractor.selectTrack(audioTrackIndex)
-            val format = extractor.getTrackFormat(audioTrackIndex)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
-            sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 16000
-            channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
-
-            codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(format, null, null, 0)
-            codec.start()
-
+            var output = format
+            var collector: PcmCollector? = null
             val info = MediaCodec.BufferInfo()
-            var isEOS = false
-
-            while (!isEOS) {
-                val inIndex = codec.dequeueInputBuffer(10000)
-                if (inIndex >= 0) {
-                    val buffer = codec.getInputBuffer(inIndex)
-                    val sampleSize = extractor.readSampleData(buffer!!, 0)
-                    if (sampleSize < 0) {
-                        codec.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        isEOS = true
-                    } else {
-                        val presentationTimeUs = extractor.sampleTime
-                        codec.queueInputBuffer(inIndex, 0, sampleSize, presentationTimeUs, 0)
-                        extractor.advance()
+            var inputDone = false
+            var outputDone = false
+            var idle = 0
+            // Read until the decoder says it is done: it still holds sound after the last input.
+            while (!outputDone) {
+                if (!inputDone) {
+                    val index = decoder.dequeueInputBuffer(10_000)
+                    if (index >= 0) {
+                        val size = extractor.readSampleData(decoder.getInputBuffer(index)!!, 0)
+                        if (size < 0) {
+                            decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            decoder.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
                     }
                 }
-
-                var outIndex = codec.dequeueOutputBuffer(info, 10000)
-                while (outIndex >= 0) {
-                    val outBuffer = codec.getOutputBuffer(outIndex)
-                    val chunk = ByteArray(info.size)
-                    outBuffer?.get(chunk)
-                    outBuffer?.clear()
-                    pcmBytes.addAll(chunk.toList())
-                    codec.releaseOutputBuffer(outIndex, false)
-                    outIndex = codec.dequeueOutputBuffer(info, 0)
+                val index = decoder.dequeueOutputBuffer(info, 10_000)
+                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) output = decoder.outputFormat
+                if (index < 0) {
+                    // Some decoders never report the end; 5 s without sound is the end.
+                    if (inputDone && ++idle > 500) break
+                    continue
                 }
+                idle = 0
+                val buffer = decoder.getOutputBuffer(index)
+                if (buffer != null && info.size > 0) {
+                    val sink = collector ?: PcmCollector(output.number(MediaFormat.KEY_SAMPLE_RATE, TARGET_SAMPLE_RATE), TARGET_SAMPLE_RATE)
+                        .also { collector = it }
+                    buffer.position(info.offset)
+                    buffer.limit(info.offset + info.size)
+                    collect(buffer.order(ByteOrder.nativeOrder()), output.number(MediaFormat.KEY_CHANNEL_COUNT, 1),
+                        output.number(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT), sink)
+                }
+                decoder.releaseOutputBuffer(index, false)
+                outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
             }
+            val samples = collector?.toFloats() ?: FloatArray(0)
+            if (samples.isEmpty()) lastError = "decode failed"
+            return samples
         } catch (e: Exception) {
-            e.printStackTrace()
+            // Half a recording must not look like a whole one.
+            android.util.Log.w("AudioDecoder", "decode failed", e)
+            lastError = "decode failed: ${e.message}"
+            return FloatArray(0)
         } finally {
-            codec?.stop()
+            runCatching { codec?.stop() }
             codec?.release()
             extractor.release()
         }
+    }
 
-        if (pcmBytes.isEmpty()) {
-            lastError = "decode failed"
-            return FloatArray(0)
-        }
+    private fun MediaFormat.number(key: String, fallback: Int): Int = if (containsKey(key)) getInteger(key) else fallback
 
-// Convert decoded 16-bit PCM bytes to shorts
-        val byteArr = pcmBytes.toByteArray()
-        val numShorts = byteArr.size / 2
-        val shorts = ShortArray(numShorts)
-        ByteBuffer.wrap(byteArr).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-
-        // Downmix to mono if stereo
-        val monoShorts = if (channels > 1) {
-            val frames = numShorts / channels
-            ShortArray(frames) { i ->
-                var sum = 0
-                for (ch in 0 until channels) {
-                    sum += shorts[i * channels + ch]
-                }
-                (sum / channels).toShort()
+    private fun collect(buffer: ByteBuffer, channels: Int, encoding: Int, sink: PcmCollector) {
+        val count = channels.coerceAtLeast(1)
+        if (encoding == AudioFormat.ENCODING_PCM_FLOAT) {
+            val floats = buffer.asFloatBuffer()
+            while (floats.remaining() >= count) {
+                var sum = 0f
+                repeat(count) { sum += floats.get() }
+                sink.add(sum / count)
             }
         } else {
-            shorts
+            val shorts = buffer.asShortBuffer()
+            while (shorts.remaining() >= count) {
+                var sum = 0
+                repeat(count) { sum += shorts.get() }
+                sink.add(sum / count / 32768f)
+            }
         }
-
-// Linear resampling to 16 kHz if needed
-        val resampled = if (sampleRate != TARGET_SAMPLE_RATE) {
-            resampleLinear(monoShorts, sampleRate, TARGET_SAMPLE_RATE)
-        } else {
-            monoShorts
-        }
-
-        return FloatArray(resampled.size) { i -> resampled[i] / 32768.0f }
     }
 
     private fun resampleLinear(input: ShortArray, fromRate: Int, toRate: Int): ShortArray {

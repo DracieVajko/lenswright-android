@@ -23,11 +23,16 @@ class Reply(val code: Int, val bytes: ByteArray = ByteArray(0)) {
 /** The screens' HTTP client. Blocking: call it from Dispatchers.IO. */
 object ApiClient {
     const val PHONE = "http://127.0.0.1:8101"
-    private const val LONG_MS = 1_200_000
+
+    /** For work that takes long, such as a 3D model or a large picture on a slow PC. */
+    const val LONG_MS = 2 * 60 * 60 * 1000
 
     /** Where jobs go. In auto mode the phone's server tries the PC first and falls back itself. */
     fun base(): String =
         AppConfig.activeBaseUrl().takeIf { AppConfig.connectionMode == "remote" && it.isNotBlank() } ?: PHONE
+
+    /** The answer of the phone itself, also when the other requests go to the PC. */
+    fun onPhone(path: String): String = "$PHONE$path?on=phone"
 
     fun get(url: String, timeoutMs: Int = 5000, quiet: Boolean = false): Reply =
         call("GET", url, timeoutMs, quiet) {}
@@ -39,7 +44,8 @@ object ApiClient {
     }
 
     /** Multipart upload that streams the file, so its size is not limited by memory. */
-    fun upload(url: String, fields: Map<String, String>, fileName: String, mime: String, open: () -> InputStream?): Reply =
+    fun upload(url: String, fields: Map<String, String>, fileName: String, mime: String,
+               field: String = "file", open: () -> InputStream?): Reply =
         call("POST", url, LONG_MS, false) { conn ->
             val boundary = "----Lenswright" + java.util.UUID.randomUUID()
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -54,7 +60,7 @@ object ApiClient {
                     line(value)
                 }
                 line("--$boundary")
-                line("Content-Disposition: form-data; name=\"file\"; filename=\"${headerSafe(fileName)}\"")
+                line("Content-Disposition: form-data; name=\"$field\"; filename=\"${headerSafe(fileName)}\"")
                 line("Content-Type: $mime")
                 line("")
                 (open() ?: throw java.io.IOException("cannot open the file")).use { it.copyTo(out) }

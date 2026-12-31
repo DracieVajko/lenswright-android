@@ -51,6 +51,8 @@ class SettingsScreen(
     private val main = Handler(Looper.getMainLooper())
     private var section: LinearLayout = host
     @Volatile private var pcState: String? = null
+    @Volatile private var llmState: String? = null
+    private var asking = false
     private val updates = UpdateFlow(activity) { render() }
 
     private fun s(@StringRes id: Int, vararg args: Any): String = activity.getString(id, *args)
@@ -123,33 +125,49 @@ class SettingsScreen(
         section(R.string.set_cleanup_text)
         val providers = LlmProvider.entries
         choice(R.string.set_provider, providers.map { it.key },
-            listOf(s(R.string.provider_none), "OpenAI", "Mistral", s(R.string.provider_custom)),
+            providers.map {
+                when {
+                    it == LlmProvider.NONE -> s(R.string.provider_none)
+                    it == LlmProvider.CUSTOM -> s(R.string.provider_custom)
+                    it.onPc -> s(R.string.provider_on_pc, it.label)
+                    else -> it.label
+                }
+            },
             AppConfig.llmProvider, s(R.string.set_provider_hint)) { value ->
-            save(AppConfig.KEY_LLM_PROVIDER, value)
-            AppConfig.llmProvider = value
+            AppConfig.selectProvider(prefs, value)
+            llmState = null
             render()
         }
         val provider = LlmProvider.fromKey(AppConfig.llmProvider)
         if (provider != LlmProvider.NONE) {
             row(R.string.set_provider_url,
-                AppConfig.llmBaseUrl.ifBlank { provider.defaultBaseUrl }.ifBlank { s(R.string.set_required) }) {
-                editText(R.string.set_provider_url, AppConfig.llmBaseUrl, s(R.string.set_provider_url_help),
+                AppConfig.llmBaseUrl.ifBlank { provider.usualUrl() }.ifBlank { s(R.string.set_required) }) {
+                editText(R.string.set_provider_url, AppConfig.llmBaseUrl.ifBlank { provider.usualUrl() },
+                    s(if (provider.onPc) R.string.set_provider_url_pc_help else R.string.set_provider_url_help),
                     type = InputType.TYPE_TEXT_VARIATION_URI) { value ->
-                    if (value.isNotBlank() && !isHttpUrl(value)) s(R.string.error_url)
-                    else { save(AppConfig.KEY_LLM_BASE_URL, value); AppConfig.llmBaseUrl = value; null }
+                    when {
+                        value.isNotBlank() && !isHttpUrl(value) -> s(R.string.error_url)
+                        LlmClient.keyWouldLeak(value.ifBlank { provider.usualUrl() }) -> s(R.string.error_key_http)
+                        else -> {
+                            // The usual address is not stored, so it follows a change of the PC.
+                            val own = value.takeIf { it != provider.usualUrl() }.orEmpty()
+                            save(AppConfig.KEY_LLM_BASE_URL, own); AppConfig.llmBaseUrl = own; llmState = null; null
+                        }
+                    }
                 }
             }
-            row(R.string.set_provider_key, s(
-                if (AppConfig.llmApiKey.isBlank()) R.string.set_provider_key_none else R.string.set_saved_secret)) {
+            row(R.string.set_provider_key, s(when {
+                AppConfig.llmApiKey.isBlank() -> R.string.set_provider_key_none
+                LlmClient.keyWouldLeak() -> R.string.error_key_http
+                else -> R.string.set_saved_secret
+            })) {
                 editText(R.string.set_provider_key, AppConfig.llmApiKey, s(R.string.set_provider_key_help), secret = true) {
-                    save(AppConfig.KEY_LLM_API_KEY, it); AppConfig.llmApiKey = it; null
+                    if (LlmClient.keyWouldLeak(key = it)) s(R.string.error_key_http)
+                    else { save(AppConfig.KEY_LLM_API_KEY, it); AppConfig.llmApiKey = it; llmState = null; null }
                 }
             }
-            row(R.string.set_provider_model, AppConfig.llmModel.ifBlank { s(R.string.set_required) }) {
-                editText(R.string.set_provider_model, AppConfig.llmModel, s(R.string.set_provider_model_help)) {
-                    save(AppConfig.KEY_LLM_MODEL, it); AppConfig.llmModel = it; null
-                }
-            }
+            row(R.string.set_provider_model, AppConfig.llmModel.ifBlank { s(R.string.set_required) }) { askModels(choose = true) }
+            row(R.string.set_pc_test, llmState ?: s(R.string.set_provider_test_hint)) { askModels(choose = false) }
             row(R.string.set_context, s(R.string.tokens_count, AppConfig.llmMaxContextTokens)) {
                 editNumber(R.string.set_context, AppConfig.llmMaxContextTokens, 1024..1_000_000) {
                     prefs.edit().putInt(AppConfig.KEY_LLM_CONTEXT, it).apply()
@@ -481,6 +499,59 @@ class SettingsScreen(
             }
         }.start()
     }
+
+    /** Ask the text program for its models: that also proves the address and the key. */
+    private fun askModels(choose: Boolean) {
+        val provider = AppConfig.llmProvider
+        val address = LlmClient.endpoint()
+        if (address == null) { if (choose) typeModel() else { llmState = s(R.string.error_url); render() }; return }
+        if (asking) return
+        asking = true
+        llmState = s(R.string.pc_testing)
+        render()
+        Thread {
+            val found = LlmClient.models()
+            main.post {
+                asking = false
+                if (AppConfig.llmProvider != provider || LlmClient.endpoint() != address) return@post
+                val names = found.getOrDefault(emptyList())
+                llmState = when {
+                    found.isSuccess -> s(R.string.provider_ok, names.size)
+                    LlmClient.keyWouldLeak() -> s(R.string.error_key_http)
+                    else -> found.exceptionOrNull()?.message.orEmpty().let {
+                        when {
+                            it == "HTTP 401" || it == "HTTP 403" -> s(R.string.provider_unauthorized)
+                            it.startsWith("HTTP ") || found.exceptionOrNull() !is java.io.IOException -> s(R.string.error_with_reason, it)
+                            else -> s(R.string.provider_failed, it)
+                        }
+                    }
+                }
+                if (activity.isDestroyed) return@post
+                render()
+                // The user may have gone to another screen meanwhile.
+                if (choose && host.isShown) { if (names.isEmpty()) typeModel() else pickModel(names) }
+            }
+        }.start()
+    }
+
+    private fun pickModel(names: List<String>) {
+        MaterialAlertDialogBuilder(activity)
+            .setTitle(R.string.set_provider_model)
+            .setSingleChoiceItems(names.toTypedArray(), names.indexOf(AppConfig.llmModel)) { dialog, which ->
+                dialog.dismiss()
+                saveModel(names[which])
+                render()
+            }
+            .setPositiveButton(R.string.action_type_name) { _, _ -> typeModel() }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun typeModel() = editText(R.string.set_provider_model, AppConfig.llmModel, s(R.string.set_provider_model_help)) {
+        saveModel(it); null
+    }
+
+    private fun saveModel(name: String) { save(AppConfig.KEY_LLM_MODEL, name); AppConfig.llmModel = name }
 
     private fun save(key: String, value: String) = prefs.edit().putString(key, value).apply()
 

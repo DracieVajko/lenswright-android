@@ -6,11 +6,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Blender is a desktop application, so the Android server cannot run it.
- * When a PC server is configured, these calls are proxied there; otherwise
- * the API answers an honest 503.
+ * 3D models are built on the PC, because Blender and Sculta are desktop
+ * programs. When a PC is set, these calls go there even in the phone-only
+ * mode; otherwise the API answers an honest 503.
  */
-object BlenderProxy {
+object PcProxy {
     /** Normalised PC base URL, or null when no PC server is configured. */
     fun target(baseUrl: String): String? {
         val base = baseUrl.trim().trimEnd('/')
@@ -43,6 +43,8 @@ object BlenderProxy {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             code to text
+        } catch (e: java.io.IOException) {
+            0 to e.message.orEmpty()
         } finally {
             conn.disconnect()
         }

@@ -28,7 +28,7 @@ photographed on a phone.
 | Read text aloud | yes | |
 | Chat with a model and documents | yes | |
 | Convert sound, video and pictures | yes | |
-| 3D models and Blender | | yes |
+| 3D models from text (Blender or Sculta) | | yes |
 
 The app contains no models. You pick them in **Models**; each shows its size
 before the download. They range from a few megabytes to several gigabytes.
@@ -125,9 +125,10 @@ cd android
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-You need JDK 17, Android SDK 34, NDK r27 and the native sources, which
-`android/tools/fetch_third_party.ps1`, `fetch_ncnn.ps1` and
-`fetch_sherpa_onnx.ps1` download.
+You need JDK 17, Android SDK 34 (with `ANDROID_HOME` pointing to it), NDK r27 and
+the native sources, which `android/tools/fetch_third_party.ps1`, `fetch_ncnn.ps1`
+and `fetch_sherpa_onnx.ps1` download. All steps for a fresh clone are in
+[android/README.md](android/README.md#build).
 
 | Document | Content |
 |---|---|

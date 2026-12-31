@@ -2,7 +2,6 @@ package eu.dracievajko.lenswright
 
 import android.Manifest
 import android.app.Activity
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,7 +11,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.view.View
 import android.widget.EditText
 import android.widget.Spinner
@@ -23,13 +21,12 @@ import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
-import eu.dracievajko.lenswright.Picked.Companion.picked
-import eu.dracievajko.lenswright.Picked.Companion.putPicked
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
@@ -49,7 +46,10 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
     private val postprocessMode: Spinner = id(R.id.spinnerGemmaMode)
     private val status: TextView = id(R.id.transcribeStatus)
     private val out: EditText = id(R.id.transcribeOut)
-    private var audio: Picked? = null
+    private var audio: List<Picked> = emptyList()
+    private val stop: MaterialButton = id(R.id.btnTranscribeStop)
+    @Volatile private var stopped = false
+    private var following = false
     private var title = ""
     private var recorder: MediaRecorder? = null
     private var recording: File? = null
@@ -63,8 +63,14 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
     private val liveStop: MaterialButton = id(R.id.btnLiveStop)
     private var livePoll: Job? = null
 
-    private val pick = app.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) setAudio(Picked.of(app, uri))
+    private val pick = app.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) setAudio(uris.map { Picked.of(app, it) })
+    }
+    private val pickFolder = app.registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) app.lifecycleScope.launch {
+            val found = withContext(Dispatchers.IO) { Files.inFolder(app, uri, ApiServer.ALLOWED_AUDIO_EXT) }
+            if (found.isEmpty()) toast(R.string.transcribe_folder_empty) else setAudio(found)
+        }
     }
     private var afterMicrophone: () -> Unit = {}
     private val microphone = app.registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -93,7 +99,11 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
 
         id<View>(R.id.btnPickAudio).setOnClickListener { app.launchPicker(pick, arrayOf("audio/*", "video/*")) }
         record.setOnClickListener { if (recorder == null) withMicrophone { startRecording() } else stopRecording() }
+        model.onChoice { warnAboutLanguage() }
+        language.onChoice { warnAboutLanguage() }
+        id<View>(R.id.btnPickAudioFolder).setOnClickListener { app.launchPicker(pickFolder, null) }
         id<View>(R.id.btnTranscribe).setOnClickListener { transcribe(it) }
+        stop.setOnClickListener { stopTranscript() }
         id<View>(R.id.btnClearTranscript).setOnClickListener { out.setText(""); title = ""; status.text = "" }
         id<View>(R.id.btnCopyTranscript).setOnClickListener {
             if (out.text.isBlank()) toast(R.string.nothing_to_copy)
@@ -115,8 +125,13 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
         val online = LlmClient.isConfigured()
         postprocess.isEnabled = online
         if (!online) postprocess.isChecked = false
-        id<TextView>(R.id.postprocessHint).setText(if (online) R.string.postprocess_ready else R.string.postprocess_off)
+        id<TextView>(R.id.postprocessHint).setText(when {
+            online -> R.string.postprocess_ready
+            LlmClient.endpoint() != null && LlmClient.keyWouldLeak() -> R.string.error_key_http
+            else -> R.string.postprocess_off
+        })
         renderLive()
+        resume()
         app.lifecycleScope.launch {
             val local = (app.downloader.allAssets() + app.downloader.orphanAssets()).filter { it.kind == "audio" }
             val mode = AppConfig.connectionMode
@@ -131,13 +146,30 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
         }
     }
 
-    private fun setAudio(value: Picked?) {
-        audio = value ?: return
-        fileLabel.text = value.name
+    private fun setAudio(values: List<Picked>) {
+        if (values.isEmpty()) return
+        audio = values
+        fileLabel.text = if (values.size == 1) values[0].name
+            else s(R.string.transcribe_chosen, values.size) + "\n" + values.joinToString("\n") { it.name }
     }
 
-    override fun save(out: Bundle) { out.putPicked("audio", audio); out.putString("transcript_title", title) }
-    override fun restore(state: Bundle) { setAudio(state.picked("audio")); title = state.getString("transcript_title").orEmpty() }
+    /** Say it before an hour of work, not after it. */
+    private fun warnAboutLanguage() {
+        if (following) return
+        val warning = s(R.string.transcribe_language_unknown)
+        if (!SpeechLanguages.knows(model.choice, language.choice)) status.text = warning
+        else if (status.text.toString() == warning) status.text = ""
+    }
+
+    override fun save(out: Bundle) {
+        out.putStringArray("audio_files", audio.flatMap { listOf(it.uri.toString(), it.name) }.toTypedArray())
+        out.putString("transcript_title", title)
+    }
+
+    override fun restore(state: Bundle) {
+        setAudio(state.getStringArray("audio_files").orEmpty().toList().chunked(2) { Picked(Uri.parse(it[0]), it[1]) })
+        title = state.getString("transcript_title").orEmpty()
+    }
 
     // ---------------------------------------------------------- recording
 
@@ -188,7 +220,7 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
         val captured = runCatching { active.stop() }.isSuccess
         active.release()
         record.setText(R.string.btn_record)
-        if (captured && file != null && file.length() > 0) setAudio(Picked(Uri.fromFile(file), file.name))
+        if (captured && file != null && file.length() > 0) setAudio(listOf(Picked(Uri.fromFile(file), file.name)))
         else {
             file?.delete()
             fileLabel.setText(R.string.recording_empty)
@@ -202,32 +234,126 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
 
     private fun transcribe(button: View) {
         stopRecording()
-        val source = audio ?: return toast(R.string.pick_audio_first)
+        val sources = audio.ifEmpty { return toast(R.string.pick_audio_first) }
         val chosen = model.choice.ifEmpty { return toast(R.string.hint_no_installed_model) }
+        if (following) return
         val wanted = format.choice
+        stopped = false
+        following = true
+        stop.isVisible = true
         app.job(button, status, R.string.working_transcribe) {
-            val fields = mapOf(
-                "model" to chosen, "language" to language.choice, "output_format" to wanted,
-                "response_format" to if (wanted == "both") "json" else wanted,
-                "delete_source" to deleteSource.isChecked.toString())
-            val reply = withContext(Dispatchers.IO) {
-                ApiClient.upload("${ApiClient.base()}/v1/audio/transcriptions", fields, source.name, "application/octet-stream") {
-                    app.contentResolver.openInputStream(source.uri)
+            val texts = ArrayList<String>()
+            val notes = ArrayList<String>()
+            for ((index, source) in sources.withIndex()) {
+                if (stopped) break
+                val place = if (sources.size == 1) "" else s(R.string.transcribe_file_of, index + 1, sources.size) + "\n"
+                status.text = place + s(R.string.transcribe_progress, source.name, 0)
+                val fields = mapOf(
+                    "model" to chosen, "language" to language.choice, "output_format" to wanted,
+                    "response_format" to if (wanted == "both") "json" else wanted,
+                    "delete_source" to deleteSource.isChecked.toString(), "background" to "true")
+                val base = ApiClient.base()
+                val reply = withContext(Dispatchers.IO) {
+                    ApiClient.upload("$base/v1/audio/transcriptions", fields, source.name, "application/octet-stream") {
+                        app.contentResolver.openInputStream(source.uri)
+                    }
                 }
+                val id = reply.json?.optString("id").orEmpty()
+                // A PC with an older version answers with the finished transcript.
+                val done = when {
+                    !reply.ok -> Done(problem = app.failure(reply))
+                    reply.code != 202 || id.isEmpty() ->
+                        Done(reply.json?.optString("text") ?: reply.text, reply.json?.optJSONArray("outputs"))
+                    else -> {
+                        // Ask the server that has the job: the phone would forget a job of the PC after a restart.
+                        val owner = if (base == ApiClient.PHONE && AudioJobs[id] == null)
+                            AppConfig.activeBaseUrl().ifBlank { base } else base
+                        remember(owner, id)
+                        // Stop may have been pressed during the upload.
+                        if (stopped) stopTranscript()
+                        follow(owner, id, source.name, place) { part -> show(sources, texts + part) }
+                    }
+                }
+                if (done.text.isNotBlank()) texts += titled(sources, source.name, done.text)
+                show(sources, texts)
+                if (done.problem.isNotEmpty()) notes += if (sources.size == 1) done.problem else "${source.name}: ${done.problem}"
+                else if (done.text.isBlank()) notes += "${source.name}: ${s(R.string.transcript_empty)}"
+                else if (deleteSource.isChecked) notes += s(if (removeSource(source, done.outputs)) R.string.source_deleted else R.string.source_kept)
             }
-            val plain = wanted in setOf("txt", "md", "srt", "vtt")
-            val text = if (!reply.ok) "" else if (plain) reply.text else reply.json?.optString("text").orEmpty()
-            if (text.isBlank()) {
-                status.text = if (reply.ok) s(R.string.transcript_empty) else app.failure(reply)
-                return@job
-            }
-            out.setText(text)
             title = ""
-            val notes = mutableListOf(s(R.string.done_transcribe))
-            if (postprocess.isChecked) notes += improve(text)
-            if (deleteSource.isChecked) notes += s(if (removeSource(source, reply, plain)) R.string.source_deleted else R.string.source_kept)
-            status.text = notes.joinToString("\n")
+            if (texts.isNotEmpty() && notes.isEmpty() || deleteSource.isChecked && texts.size == sources.size) notes.add(0, s(R.string.done_transcribe))
+            if (texts.isNotEmpty() && postprocess.isChecked && !stopped) notes += improve(out.text.toString())
+            status.text = notes.distinct().joinToString("\n")
+        }.invokeOnCompletion { app.runOnUiThread { following = false; stop.isVisible = false; stop.isEnabled = true } }
+    }
+
+    private class Done(val text: String = "", val outputs: JSONArray? = null, val problem: String = "")
+
+    private fun titled(sources: List<Picked>, name: String, text: String) = if (sources.size == 1) text else "$name\n\n$text"
+    private fun show(sources: List<Picked>, texts: List<String>) {
+        if (texts.isNotEmpty()) out.setText(texts.joinToString(if (sources.size == 1) "" else "\n\n"))
+    }
+
+    /**
+     * Ask for the state until the transcript is over. There is no time limit: a
+     * large model may need an hour, and one long request used to give up after
+     * twenty minutes although the phone was still working.
+     */
+    private suspend fun follow(base: String, id: String, name: String, place: String, part: (String) -> Unit): Done {
+        var silent = 0
+        var shown = ""
+        while (true) {
+            val reply = withContext(Dispatchers.IO) { ApiClient.get("$base/v1/jobs/$id", 15_000, quiet = true) }
+            val job = reply.json
+            if (!reply.ok || job == null) {
+                if (reply.code == 404 || ++silent > 40) {
+                    forget()
+                    return Done(problem = if (reply.code == 404) s(R.string.transcribe_interrupted) else app.failure(reply))
+                }
+                delay(3000)
+                continue
+            }
+            silent = 0
+            val text = job.optString("text")
+            when (job.optString("state")) {
+                "done" -> { forget(); return Done(text, job.optJSONArray("outputs")) }
+                "error" -> { forget(); return Done(text, problem = s(R.string.transcribe_failed, job.optString("error"))) }
+                "cancelled" -> { forget(); return Done(text, problem = s(R.string.transcribe_stopped)) }
+                "interrupted" -> { forget(); return Done(text, problem = s(R.string.transcribe_interrupted)) }
+            }
+            status.text = place + if (job.optString("state") == "queued") s(R.string.transcribe_waiting)
+                else s(R.string.transcribe_progress, name, job.optInt("percent"))
+            if (text.isNotBlank() && text != shown) { shown = text; part(text) }
+            delay(1500)
         }
+    }
+
+    /** The transcript goes on when this screen is destroyed; find it again when the screen returns. */
+    private fun remember(base: String, id: String) =
+        AppConfig.prefs(app).edit().putString(KEY_JOB, id).putString(KEY_JOB_BASE, base).apply()
+
+    private fun forget() = AppConfig.prefs(app).edit().remove(KEY_JOB).remove(KEY_JOB_BASE).apply()
+
+    private fun resume() {
+        val id = AppConfig.prefs(app).getString(KEY_JOB, null) ?: return
+        val base = AppConfig.prefs(app).getString(KEY_JOB_BASE, null) ?: ApiClient.PHONE
+        if (following) return
+        following = true
+        stop.isVisible = true
+        app.job(id(R.id.btnTranscribe), status, R.string.working_transcribe) {
+            val name = withContext(Dispatchers.IO) { ApiClient.get("$base/v1/jobs/$id", 15_000, quiet = true) }.json?.optString("source").orEmpty()
+            val done = follow(base, id, name, "") { out.setText(it) }
+            if (done.text.isNotBlank()) out.setText(done.text)
+            status.text = done.problem.ifEmpty { s(if (done.text.isBlank()) R.string.transcript_empty else R.string.done_transcribe) }
+        }.invokeOnCompletion { app.runOnUiThread { following = false; stop.isVisible = false; stop.isEnabled = true } }
+    }
+
+    private fun stopTranscript() {
+        stopped = true
+        stop.isEnabled = false
+        val id = AppConfig.prefs(app).getString(KEY_JOB, null) ?: return
+        val base = AppConfig.prefs(app).getString(KEY_JOB_BASE, null) ?: ApiClient.PHONE
+        app.lifecycleScope.launch(Dispatchers.IO) { ApiClient.post("$base/v1/jobs/$id/cancel", JSONObject(), 15_000) }
     }
 
     /** Send the text to the configured provider in parts; a part that fails keeps its original text. */
@@ -252,9 +378,7 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
     }
 
     /** Delete the recording only when the server confirmed that the transcript is stored. */
-    private fun removeSource(source: Picked, reply: Reply, plain: Boolean): Boolean {
-        if (plain) return false
-        val stored = reply.json?.optJSONArray("outputs")
+    private fun removeSource(source: Picked, stored: JSONArray?): Boolean {
         val paths = (0 until (stored?.length() ?: 0)).map { stored?.optJSONObject(it)?.optString("path").orEmpty() }
         if (!DeleteSourceGuard.shouldDelete(true, paths, "done")) return false
         val removed = runCatching {
@@ -265,25 +389,16 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
             }
         }.getOrDefault(false)
         if (removed) {
-            audio = null
-            fileLabel.text = ""  // shows the hint again
+            audio = audio - source
+            if (audio.isEmpty()) fileLabel.text = "" else setAudio(audio)
         }
         return removed
     }
 
-    private fun saveText(text: String): Boolean = try {
+    private fun saveText(text: String): Boolean {
         val base = title.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().replace(' ', '_')
             .ifEmpty { "lenswright_${System.currentTimeMillis()}" }
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, "$base.md")
-            put(MediaStore.Downloads.MIME_TYPE, "text/markdown")
-            put(MediaStore.Downloads.RELATIVE_PATH, "Download/Lenswright")
-        }
-        val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-        uri != null && app.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } != null
-    } catch (e: Exception) {
-        ConsoleLogger.log(ConsoleLogger.Level.ERROR, "transcribe", "save failed: ${e.message}")
-        false
+        return Files.saveToDownloads(app, "$base.md", "text/markdown", text.toByteArray())
     }
 
     // --------------------------------------------------------------- live
@@ -360,4 +475,9 @@ class TranscribeScreen(app: MainActivity, root: View) : Screen(app, root) {
             .takeIf { it.ok }?.text?.lines()?.lastOrNull { it.isNotBlank() }.orEmpty()
 
     override fun onDestroy() = stopRecording()
+
+    private companion object {
+        const val KEY_JOB = "transcript_job"
+        const val KEY_JOB_BASE = "transcript_job_base"
+    }
 }

@@ -469,35 +469,19 @@ class TaskWorker(
                 continue
             }
 
-            val bytes = try {
-                ctx.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
+            val copy = File.createTempFile("task-", ".audio", ctx.cacheDir)
+            val text = try {
+                ctx.contentResolver.openInputStream(doc.uri)?.use { input -> copy.outputStream().use { input.copyTo(it) } }
+                val pcm = AudioDecoder.decodeFileToPcmFloats(copy)
+                check(pcm.isNotEmpty()) { AudioDecoder.lastError }
+                KeepAwake.during {
+                    LongTranscriber.text(LongTranscriber.run(ctx, downloader.modelDir(task.modelId), model, pcm,
+                        task.language, false, cancelled = { isStopped }))
+                }
             } catch (e: Exception) {
-                Log.w(TAG, "cannot read $name: ${e.message}")
-                null
-            }
-            if (bytes == null || bytes.isEmpty()) {
-                failed++
-                continue
-            }
-
-            val pcm = AudioDecoder.decodeToPcmFloats(bytes, ctx.cacheDir)
-            if (pcm.isEmpty()) {
-                Log.w(TAG, "decode failed for $name: ${AudioDecoder.lastError}")
-                failed++
-                continue
-            }
-
-            val dir = downloader.modelDir(task.modelId)
-            val text = when {
-                MiniCpmEngine.findModelFiles(dir) != null ->
-                    MiniCpmEngine.transcribe(ctx, dir, pcm).let { if (it.ok) it.text else "[error] ${it.error.takeLast(140)}" }
-                SherpaAsrEngine.files(dir) != null -> runCatching {
-                    val step = 30 * 16000
-                    (pcm.indices step step).flatMap { at ->
-                        NativeLock.withLock { SherpaAsrEngine.transcribe(dir, pcm.copyOfRange(at, minOf(at + step, pcm.size)), 0.0) }
-                    }.joinToString(" ") { it.third }
-                }.getOrElse { "[error] ${it.message}" }
-                else -> WhisperLib.transcribe(model, pcm, task.language)
+                "[error] ${e.message}"
+            } finally {
+                copy.delete()
             }
             if (text.isBlank() || text.startsWith("[error]") || text.startsWith("[stub]")) {
                 Log.w(TAG, "transcription failed for $name: ${text.take(160)}")

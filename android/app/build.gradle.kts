@@ -122,6 +122,10 @@ android {
         // The optional FFmpeg CLI runs as a real file from nativeLibraryDir,
         // so native libraries must be extracted instead of loaded from the APK.
         jniLibs {
+            // The SVE code for FP16 weights is 2.2 times slower than the NEON code on
+            // phones (measured: whisper-large-v3-turbo, Arm v9, 32 s against 14 s).
+            // Without these files ggml chooses the ARMv8.6 build on such a phone.
+            excludes += "**/libggml-cpu-android_armv9*.so"
             useLegacyPackaging = true
             // The static sherpa-onnx AAR also carries x86 onnxruntime copies;
             // this app ships arm64-v8a only, so drop the other ABIs.
@@ -131,7 +135,7 @@ android {
             // downloads selected by the runtime catalog instead.
             if (lwCleanBase) {
                 excludes += setOf(
-                    "**/libsd.so", "**/libffmpeg.so", "**/libllamomni.so",
+                    "**/libsd.so", "**/libffmpeg.so", "**/libllamomni.so", "**/libllamomni_v82.so",
                     "**/liblwllama.so", "**/liblw_native.so",
                 )
             }
@@ -211,7 +215,8 @@ implementation("io.ktor:ktor-server-websockets:$ktor")
     // SAF tree traversal for user-picked recording folders.
     implementation("androidx.documentfile:documentfile:1.0.1")
 
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    // 1.22.0 is the first version whose libraries all load on phones with 16 kB memory pages.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     // Neural TTS + voice cloning (sherpa-onnx static runtime; no libonnxruntime conflict).
     implementation(files("libs/sherpa-onnx-2.0.4.aar"))
     // tar.bz2 extraction for sherpa-onnx TTS model archives.

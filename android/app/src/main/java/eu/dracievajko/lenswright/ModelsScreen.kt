@@ -2,8 +2,6 @@ package eu.dracievajko.lenswright
 
 import android.app.ActivityManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -24,7 +22,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 /** Everything that can be downloaded, grouped by what it is good for, plus the PC's models. */
 class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
@@ -82,30 +79,24 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
         else -> R.string.kind_custom
     })
 
-    private fun catalogueKind(category: String): String? = when (category.lowercase()) {
-        "image_generation", "image_generation_editing" -> "image"
-        "ocr", "ocr_document_ai" -> "ocr"
-        "transcription" -> "audio"
-        "vision_language", "vision_language_vision_tasks" -> "vlm"
-        "upscaling_restoration", "face_restoration", "colorization" -> "upscale"
-        "background_removal", "segmentation" -> "colorize"
-        else -> null
-    }
+    private class Group(val kind: String, val assets: List<ModelAsset>, val ready: Int)
 
-    private class Group(val kind: String, val assets: List<ModelAsset>, val links: List<CatalogueModel>, val ready: Int)
-
-    /** Parses the catalogue and looks at the files of every model: never on the main thread. */
+    /**
+     * Only models the app downloads itself; a model with just a web page is not offered.
+     * Looks at the files of every model: never on the main thread.
+     */
     private fun load(): Pair<List<Group>, List<String>> {
-        val assets = app.downloader.allAssets()
-        val known = assets.map { it.id }.toSet()
-        val catalogue = runCatching { Catalogue.loadWithOverlay(app) }.getOrDefault(emptyList())
-            .filter { it.id !in known && it.id.replace("-android", "") !in known }
+        val assets = app.downloader.allAssets().filter { it.hasSource || app.downloader.isReady(it.id) }
+        val offered = assets.filter { asset ->
+            // What this app cannot run is not offered; a downloaded one stays, so it can be deleted.
+            asset.runsOnDevice || asset.custom || app.downloader.isReady(asset.id) || app.downloader.progress(asset.id) != null
+        }
         val groups = ModelCatalog.kinds.map { kind ->
             // Installed models first, so they are easy to find.
-            val (ready, others) = assets.filter { it.kind == kind }.partition { app.downloader.isReady(it.id) }
-            Group(kind, ready + others, catalogue.filter { catalogueKind(it.category) == kind }, ready.size)
+            val (ready, others) = offered.filter { it.kind == kind }.partition { app.downloader.isReady(it.id) }
+            Group(kind, ready + others, ready.size)
         }
-        return groups.filter { it.assets.isNotEmpty() || it.links.isNotEmpty() } to app.downloader.orphanIds().toList()
+        return groups.filter { it.assets.isNotEmpty() } to app.downloader.orphanIds().toList()
     }
 
     private fun render() {
@@ -120,11 +111,10 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
         list.removeAllViews()
         rows.clear()
         for (group in groups) {
-            val total = group.assets.size + group.links.size
+            val total = group.assets.size
             val count = if (group.ready > 0) s(R.string.models_count_installed, total, group.ready) else "$total"
             section(group.kind, kindName(group.kind), count) { body ->
                 group.assets.forEach { asset -> rows[asset.id] = addRow(body).also { bind(asset, it) } }
-                group.links.forEach { bindLink(it, addRow(body)) }
             }
         }
         if (orphans.isNotEmpty()) section("orphans", s(R.string.models_obsolete), "${orphans.size}") { body ->
@@ -186,14 +176,10 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
                 row.action.setOnClickListener { app.downloader.cancel(asset.id); bind(asset, row) }
             }
             app.downloader.isReady(asset.id) -> {
-                row.meta.text = s(R.string.model_installed, Format.size(app.downloader.installedSizeMb(asset.id) * 1_000_000))
+                row.meta.text = s(R.string.model_installed, Format.size(app.downloader.installedSizeMb(asset.id) * 1_000_000)) +
+                    if (asset.runsOnDevice) "" else "\n" + s(R.string.model_experimental)
                 row.action.setText(R.string.btn_delete)
                 row.action.setOnClickListener { confirmRemove(asset.id, asset.title) }
-            }
-            !asset.hasSource -> {
-                row.meta.text = s(R.string.model_no_source, size)
-                row.action.setText(R.string.action_download)
-                row.action.isEnabled = false
             }
             else -> {
                 val notes = mutableListOf(size)
@@ -208,24 +194,6 @@ class ModelsScreen(app: MainActivity, root: View) : Screen(app, root) {
             }
         }
         row.action.contentDescription = "${row.action.text}: ${asset.title}"
-    }
-
-    /** A model known to the catalogue that this app cannot install itself. */
-    private fun bindLink(model: CatalogueModel, row: Row) {
-        row.name.text = model.name
-        val licence = model.license.lowercase()
-        val restricted = licence.isEmpty() || listOf("non-commercial", "research", "community", "bria",
-            "gemma terms", "check", "verify").any { it in licence }
-        row.meta.text = listOfNotNull(
-            model.downloadGb?.let { String.format(Locale.getDefault(), "%.1f GB", it) } ?: s(R.string.size_unknown),
-            s(R.string.model_link_only),
-            if (restricted) s(R.string.model_licence_check, model.license.ifBlank { "?" }) else s(R.string.model_licence, model.license),
-        ).joinToString("\n")
-        val url = model.downloadUrl
-        row.action.setText(R.string.model_open_page)
-        row.action.contentDescription = "${s(R.string.model_open_page)}: ${model.name}"
-        row.action.isEnabled = SettingsScreen.isHttpUrl(url)
-        row.action.setOnClickListener { app.start(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
     /** Large models may not fit into this phone's memory. The download stays possible. */

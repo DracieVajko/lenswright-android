@@ -66,10 +66,11 @@ object OutputStore {
         data: ByteArray,
         meta: Map<String, Any?> = emptyMap(),
     ): Map<String, Any> {
-        val safeBase = baseName.filter { it.isLetterOrDigit() || it in "._-" }
-            .trim('.', '-', '_').take(96).ifEmpty { "output" }
-        return writeOutput(ctx, kind, safeBase, ext, data, meta)
+        return writeOutput(ctx, kind, safeBase(baseName), ext, data, meta)
     }
+
+    fun safeBase(name: String): String = name.filter { it.isLetterOrDigit() || it in "._-" }
+        .trim('.', '-', '_').take(96).ifEmpty { "output" }
 
     private fun writeOutput(
         ctx: Context,

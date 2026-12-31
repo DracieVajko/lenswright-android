@@ -12,6 +12,8 @@ data class MiniCpmResult(
     val maxTokens: Int = 0,
     /** llama.cpp's own decode number, parsed from the log when present. */
     val decodeTps: Double? = null,
+    /** The program ended well but had nothing to say, e.g. a recording without speech. */
+    val silent: Boolean = false,
 )
 
 /**
@@ -23,12 +25,27 @@ data class MiniCpmResult(
  */
 object MiniCpmEngine {
     const val BINARY = "libllamomni.so"
+
+    /** The same program for processors with dot product and FP16 instructions (most phones since 2018). */
+    private const val BINARY_V82 = "libllamomni_v82.so"
+
+    private val modernCpu: Boolean by lazy {
+        val features = runCatching {
+            File("/proc/cpuinfo").useLines { lines -> lines.firstOrNull { it.startsWith("Features") } }
+        }.getOrNull().orEmpty()
+        supportsV82(features)
+    }
+
+    /** An unsupported instruction ends the program, so both features must be listed. */
+    internal fun supportsV82(features: String): Boolean =
+        features.substringAfter(':').split(' ').containsAll(listOf("asimddp", "asimdhp", "fphp"))
     const val TIMEOUT_SECONDS = 30L * 60
 
     private val SLOT_BANK_ERROR = Regex(
         "MoE experts path and slot bank size must be set together")
 
     fun binary(ctx: Context): File? =
+        File(ctx.applicationInfo.nativeLibraryDir, BINARY_V82).takeIf { modernCpu && it.isFile } ?:
         RuntimePackManager.file(ctx, "llama-cpp", BINARY)
             ?: File(ctx.applicationInfo.nativeLibraryDir, BINARY).takeIf { it.isFile }
 
@@ -92,21 +109,22 @@ object MiniCpmEngine {
         return if (model != null && mmproj != null) model to mmproj else null
     }
 
-    /** Speech to text with an audio model (Qwen3-ASR): GGUF + audio projector. Up to 15 minutes. */
-    fun transcribe(ctx: Context, modelDir: File, samples: FloatArray): MiniCpmResult {
-        val seconds = samples.size / 16000.0
+    /** Speech to text with an audio model (Qwen3-ASR): GGUF + audio projector.
+     * One part of a recording, see [LongTranscriber]; a long one would be cut off at the token limit. */
+    fun transcribe(ctx: Context, modelDir: File, samples: FloatArray, cancelled: () -> Boolean = { false }): MiniCpmResult {
         val wav = File(ctx.cacheDir, "asr-${System.nanoTime()}.wav")
         try {
             wav.writeBytes(PcmWav.wav16k(samples))
             return generate(
                 ctx, modelDir,
                 prompt = "Transcribe the audio.",
-                maxTokens = 1024,
+                maxTokens = 2048,
                 slots = 0,
-                context = if (seconds <= 300) 8192 else if (seconds <= 600) 16384 else 32768,
+                context = 8192,
                 threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6),
                 temperature = 0f,
                 audio = wav,
+                cancelled = cancelled,
             ).let { it.copy(text = transcript(it.text)) }
         } finally {
             wav.delete()
@@ -129,6 +147,7 @@ object MiniCpmEngine {
         depth: Int = 1,
         image: File? = null,
         audio: File? = null,
+        cancelled: () -> Boolean = { false },
     ): MiniCpmResult {
         val started = System.currentTimeMillis()
         val bin = binary(ctx)
@@ -143,7 +162,7 @@ object MiniCpmEngine {
         val moe = runCatching { GgufReader.read(pair.first).isMoe }.getOrDefault(true)
         val first = runOnce(
             ctx, bin, pair, prompt, maxTokens, if (moe) slots else 0, context, threads,
-            temperature, depth, image, audio, started,
+            temperature, depth, image, audio, started, cancelled,
         )
         // Dense models refuse a slot bank. Retry once without it; the failed
         // load costs a second, not a generation.
@@ -152,7 +171,7 @@ object MiniCpmEngine {
         ) {
             return runOnce(
                 ctx, bin, pair, prompt, maxTokens, 0, context, threads,
-                temperature, depth, image, audio, started,
+                temperature, depth, image, audio, started, cancelled,
             )
         }
         return first
@@ -172,6 +191,7 @@ object MiniCpmEngine {
         image: File?,
         audio: File?,
         started: Long,
+        cancelled: () -> Boolean,
     ): MiniCpmResult {
         val log = File(ctx.cacheDir, "les-${System.nanoTime()}.log")
         val args = MiniCpmArgs.chat(
@@ -215,13 +235,18 @@ object MiniCpmEngine {
                 // process was killed
             }
         }.apply { isDaemon = true; start() }
-        val finished = process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        val deadline = started + TIMEOUT_SECONDS * 1000
+        var finished = false
+        while (!finished && !cancelled() && System.currentTimeMillis() < deadline) {
+            finished = process.waitFor(500, TimeUnit.MILLISECONDS)
+        }
         val elapsed = System.currentTimeMillis() - started
         if (!finished) {
             process.destroyForcibly()
             reader.join(2000)
             stderrFile.delete()
-            return MiniCpmResult(false, "", "timed out after ${TIMEOUT_SECONDS}s", elapsed)
+            log.delete()
+            return MiniCpmResult(false, "", if (cancelled()) "stopped" else "timed out after ${TIMEOUT_SECONDS}s", elapsed)
         }
         reader.join(3000)
         val cleaned = cleanOutput(if (chat) chatAnswer(output.toString()) else output.toString(), prompt)
@@ -239,6 +264,7 @@ object MiniCpmEngine {
                 "llama.cpp-omni exit ${process.exitValue()}: " +
                     listOf(logTail, stderrTail).filter { it.isNotBlank() }.joinToString(" | "),
                 elapsed,
+                silent = process.exitValue() == 0,
             )
         }
     }

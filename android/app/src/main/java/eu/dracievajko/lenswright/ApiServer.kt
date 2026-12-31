@@ -348,7 +348,10 @@ class ApiServer(
     private val downloader: ModelDownloader,
     private val appContext: android.content.Context? = null,
 ) {
-    init { appContext?.let { RuntimePackManager.init(it) } }
+    init {
+        appContext?.let { RuntimePackManager.init(it) }
+        RemoteProxy.knowsJob = { AudioJobs[it] != null || videoJobs.containsKey(it) || jobStore?.get(it) != null }
+    }
     private val progress = ConcurrentHashMap<String, JobProgress>()
 private val batchState = ConcurrentHashMap<String, BatchState>()
     private val videoJobs = ConcurrentHashMap<String, VideoJob>()
@@ -508,7 +511,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         jobStore?.finish(id, "error")
     }
 
-    fun start(wait: Boolean = false): CIOApplicationEngine {
+    fun start(wait: Boolean = false, port: Int = SERVER_PORT): CIOApplicationEngine {
 // Loopback unless a bearer token is configured (ApiBind): an open API on
         // 0.0.0.0 would let any LAN device run inference or code surfaces.
         val interrupted = jobStore?.markInterrupted() ?: 0
@@ -517,7 +520,8 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 ConsoleLogger.Level.WARN, "jobs",
                 "$interrupted running job(s) marked interrupted after restart")
         }
-        val eng = embeddedServer(CIO, host = ApiBind.hostFor(AppConfig.authToken), port = SERVER_PORT) { module() }
+        appContext?.let { ctx -> Thread { runCatching { Leftovers.clean(ctx) } }.start() }
+        val eng = embeddedServer(CIO, host = ApiBind.hostFor(AppConfig.authToken), port = port) { module() }
         engine = eng
         eng.start(wait = wait)
         return eng
@@ -534,6 +538,10 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             // the ONNX sessions on every request.
             while (isActive) {
                 delay(15_000)
+                // A long transcript is work, not idleness. Unloading here threw the
+                // speech model away after every part and loaded it again.
+                val transcribing = LongTranscriber.isRunning
+                if (transcribing) lastHeavyUse = System.currentTimeMillis()
                 val idleMs = System.currentTimeMillis() - maxOf(lastImageUse, lastHeavyUse)
                 val anyReady = LcmOnnxEngine.isReady() || RealEsrganNcnnEngine.isReady() ||
                     SmolVlmEngine.isReady() || WhisperLib.hasModel()
@@ -554,7 +562,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                         val mi = android.app.ActivityManager.MemoryInfo()
                         am.getMemoryInfo(mi)
                         val availMb = mi.availMem / 1048576
-                        if (availMb < 1536) {
+                        if (availMb < 1536 && !transcribing) {
                             withContext(heavyDispatcher) {
                                 EngineRelease.releaseAll()
                             }
@@ -737,26 +745,36 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         // The mode is read per request, so changing it needs no server restart.
         run {
             intercept(io.ktor.server.application.ApplicationCallPipeline.Call) {
-                if (!RemoteProxy.shouldForward(call.request.path())) return@intercept
-                val outcome = RemoteProxy.forward(call)
-                when (outcome.status) {
-                    RemoteProxy.ForwardStatus.FORWARDED -> finish()
-                    RemoteProxy.ForwardStatus.FAILED -> {
-                        if (RemoteProxy.isRemoteMode()) {
+                // A phone voice or a phone file can be asked for in every mode.
+                if (call.request.queryParameters["on"] == "phone") return@intercept
+                val path = call.request.path()
+                if (!RemoteProxy.shouldForward(path, call.request.httpMethod.value)) return@intercept
+                val outcome = RemoteProxy.forward(call, appContext?.cacheDir ?: downloader.modelsDir())
+                try {
+                    when (outcome.status) {
+                        RemoteProxy.ForwardStatus.FORWARDED -> finish()
+                        RemoteProxy.ForwardStatus.FAILED -> {
                             // Explicit remote mode must not silently run on
                             // the phone when the PC is unreachable.
-                            call.respond(
-                                HttpStatusCode.BadGateway,
-                                jsonOf(
-                                    "error" to "remote server unavailable",
-                                    "detail" to (outcome.error ?: AppConfig.activeBaseUrl()),
-                                ),
-                            )
-                            finish()
+                            if (RemoteProxy.isRemoteMode() || RemoteProxy.isPcOnly(path)) {
+                                call.respond(
+                                    HttpStatusCode.BadGateway,
+                                    jsonOf(
+                                        "error" to "remote server unavailable",
+                                        "detail" to (outcome.error ?: AppConfig.activeBaseUrl()),
+                                    ),
+                                )
+                                finish()
+                            } else {
+                                // Auto mode keeps the local fallback, with the same request body.
+                                outcome.replay(call)
+                                proceed()
+                            }
                         }
-                        // Auto mode keeps the local fallback.
+                        RemoteProxy.ForwardStatus.NOT_CONFIGURED -> Unit
                     }
-                    RemoteProxy.ForwardStatus.NOT_CONFIGURED -> Unit
+                } finally {
+                    outcome.close()
                 }
             }
         }
@@ -1134,6 +1152,10 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     call.respond(jsonOf(*videoSnapshot(vj).toList().toTypedArray()))
                     return@get
                 }
+                AudioJobs[id]?.let {
+                    call.respond(anyToJson(it.snapshot()))
+                    return@get
+                }
                 val rec = jobStore?.get(id)
                 if (rec == null) {
                     call.respond(HttpStatusCode.NotFound, jsonOf("error" to "unknown job"))
@@ -1157,6 +1179,12 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     vj.cancel = true
                     vj.state = "cancelling"
                     call.respond(jsonOf("id" to id, "state" to "cancelling", "cancelled" to true))
+                    return@post
+                }
+                val aj = AudioJobs[id]
+                if (aj != null) {
+                    val cancelled = AudioJobs.cancel(id)
+                    call.respond(jsonOf("id" to id, "state" to aj.state, "cancelled" to cancelled))
                     return@post
                 }
                 call.respond(HttpStatusCode.NotFound, jsonOf("error" to "unknown job"))
@@ -1351,23 +1379,13 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                     call.respond(HttpStatusCode.BadGateway, jsonOf("error" to "runtime download failed: ${e.message}"))
                 }
             }
-            // Blender runs on the PC: forward when a PC server is set, else 503.
-            get("/v1/blender/status") { call.forwardBlender("GET", call.request.uri) }
-            get("/v1/blender/scene") { call.forwardBlender("GET", call.request.uri) }
-            get("/v1/blender/objects") { call.forwardBlender("GET", call.request.uri) }
-            get("/v1/3d/formats") { call.forwardBlender("GET", call.request.uri) }
-            post("/v1/blender/execute") {
-                call.forwardBlender("POST", "/v1/blender/execute", call.receiveText())
+            // 3D models are built on the PC: forward when a PC server is set, else 503.
+            get("/v1/3d/status") { call.forwardToPc("GET", "/v1/3d/status") }
+            post("/v1/3d/generate") {
+                call.forwardToPc("POST", "/v1/3d/generate", call.receiveText(), ApiClient.LONG_MS)
             }
-            post("/v1/blender/screenshot") {
-                call.forwardBlender("POST", "/v1/blender/screenshot", call.receiveText())
-            }
-            post("/v1/blender/import") {
-                call.forwardBlender("POST", "/v1/blender/import", call.receiveText())
-            }
-            post("/v1/blender/export") {
-                call.forwardBlender("POST", "/v1/blender/export", call.receiveText())
-            }
+            post("/v1/3d/open") { call.forwardToPc("POST", "/v1/3d/open", call.receiveText()) }
+            post("/v1/3d/send") { call.forwardToPc("POST", "/v1/3d/send", call.receiveText()) }
             get("/v1/models/find") {
                 val q = call.request.queryParameters["q"] ?: ""
                 val limit = (call.request.queryParameters["limit"] ?: "15").toIntOrNull() ?: 15
@@ -2214,6 +2232,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 var n = 1
                 var size = "512x512"
                 var quality = "medium"
+                var strength = 0.75f
                 var requestId = ""
                 var model = ""
                 var hasImage = false
@@ -2225,6 +2244,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                             "n" -> n = part.value.toIntOrNull() ?: 1
                             "size" -> size = part.value
                             "quality" -> quality = part.value
+                            "strength" -> strength = part.value.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0.05f, 1f) ?: strength
                             "request_id" -> requestId = part.value
                             "model" -> model = part.value
                         }
@@ -2278,7 +2298,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                         finally { manager.setLoading(modelId, false) }
                     }
                     LcmOnnxEngine.img2img(
-                        src, prompt, steps = steps, size = maxOf(w, h).coerceAtMost(512),
+                        src, prompt, strength = strength, steps = steps, size = maxOf(w, h).coerceAtMost(512),
                         seed = seed,
                     )
                 }
@@ -2674,6 +2694,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                 val elapsed = (System.currentTimeMillis() - t0) / 1000.0
                 call.respond(jsonOf(
                     "caption" to caption,
+                    "text" to caption,
                     "outputs" to outputList(storeText(caption, rid, ".txt",
                         mapOf("elapsed" to elapsed, "engine" to "smolvlm-llama"))),
                     "elapsed" to elapsed,
@@ -3395,24 +3416,24 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         }
     }
 
-    private suspend fun io.ktor.server.application.ApplicationCall.forwardBlender(
+    private suspend fun io.ktor.server.application.ApplicationCall.forwardToPc(
         method: String,
         path: String,
         body: String? = null,
         timeoutMs: Int = 120_000,
     ) {
         val base = AppConfig.activeBaseUrl()
-        val pc = BlenderProxy.target(base)
+        val pc = PcProxy.target(base)
         if (pc == null) {
             respond(
                 HttpStatusCode.ServiceUnavailable,
                 jsonOf(
-                    "error" to "Blender runs on the PC",
-                    "detail" to "This Android server cannot run Blender. Configure a PC server in Settings, or use the PC Lenswright server.",
+                    "error" to "3D models are built on the PC",
+                    "detail" to "This Android server cannot run Blender or Sculta. Set a PC in Settings, or use the PC Lenswright server.",
                 ))
             return
         }
-        val (code, text) = BlenderProxy.forward(pc, method, path, body, timeoutMs)
+        val (code, text) = PcProxy.forward(pc, method, path, body, timeoutMs)
         if (code == 0) {
             respond(HttpStatusCode.BadGateway, jsonOf("error" to "PC server unreachable"))
             return
@@ -3781,7 +3802,8 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         // fallback and covers the remaining office formats.
         val simple = LwNative.extractDocument(bytes, filename)
             ?: DocumentText.extract(bytes, ext)
-        if (simple != null) {
+        // A scanned PDF has no text of its own: its pages go to OCR below.
+        if (simple != null && (ext != "pdf" || simple.text.isNotBlank())) {
             call.respond(jsonOf(
                 "text" to simple.text,
                 "method" to simple.method,
@@ -3864,7 +3886,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
                         null
                     }
                     if (!pageText.isNullOrBlank()) {
-                        parts.add("--- Page ${i + 1} ---\\n${pageText.trim()}")
+                        parts.add("--- Page ${i + 1} ---\n${pageText.trim()}")
                     }
                 }
                 renderer.close()
@@ -3872,7 +3894,7 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
             } finally {
                 tmpPdf.delete()
             }
-            val text = parts.joinToString("\\n\\n")
+            val text = parts.joinToString("\n\n")
             call.respond(jsonOf("text" to text, "method" to "pdf-ocr", "pages" to pages, "filename" to filename, "engine" to "litertlm-xiaomi-ocr-0"))
             return
         }
@@ -4389,292 +4411,240 @@ private val batchState = ConcurrentHashMap<String, BatchState>()
         return text
     }
 
-    private suspend fun handleAudio(call: io.ktor.server.application.ApplicationCall, translation: Boolean) {
+    private class AudioRequest(val file: File) {
         var filename = ""
-        var bytes = ByteArray(0)
         var model = "whisper-large-v3-turbo"
         var engine = ""
-        var language = defaultLanguage()
-        var autoSplit = true
+        var language = ""
         var responseFormat = "json"
         var outputFormat = ""
         var deleteSource = false
-        call.receiveMultipart().forEachPart { part ->
-            when (part) {
-                is PartData.FileItem -> if (part.name == "audio" || part.name == "file") {
-                    filename = part.originalFileName ?: "audio"
-                    bytes = part.provider().readBytes()
-                }
-                is PartData.FormItem -> when (part.name) {
-                    "model" -> model = part.value
-                    "engine" -> engine = part.value
-                    "language" -> language = part.value
-                    "auto_split" -> autoSplit = part.value.lowercase() in setOf("true", "1", "yes", "on")
-                    "response_format" -> responseFormat = part.value.lowercase()
-                    "output_format" -> outputFormat = part.value.lowercase()
-                    "delete_source" -> deleteSource = part.value.lowercase() in setOf("true", "1", "yes", "on")
-                }
-                else -> {}
-            }
-            part.dispose()
-        }
-        if (bytes.isEmpty()) {
-// Empty / bad file → 400/415, never 500 (contract).
-            call.respond(HttpStatusCode.BadRequest, jsonOf("error" to "empty audio file"))
-            return
-        }
-// No hard size limit: long files are split into chunks (auto-split).
-        val ext = filename.substringAfterLast('.', "").lowercase()
-        if (ext.isNotEmpty() && ext !in ALLOWED_AUDIO_EXT) {
-            call.respond(HttpStatusCode.UnsupportedMediaType, jsonOf("error" to "unsupported extension .$ext"))
-            return
-        }
-        val requestedModel = model
-        val qwenRequested = engine.equals("qwen3-asr", true) ||
-            engine.equals("qwen", true) ||
-            model.lowercase().startsWith("qwen3-asr")
-        val modelAsset = if (qwenRequested) model else WhisperModelAlias.toAsset(model)
-// NVIDIA Nemotron 3.5 ASR has no on-device runtime in this build, so answer
-// honestly instead of silently falling back to whisper (that would return a
-// different engine's transcript under the requested model name).
-        if (!qwenRequested && modelAsset.lowercase().startsWith("nemotron")) {
-            call.respond(HttpStatusCode.ServiceUnavailable, jsonOf(
-                "error" to "$requestedModel is not available on device",
-                "reason" to "the FastConformer-RNNT runtime is not built into the app yet; " +
-                    "use whisper-* on Android, or the PC server for Nemotron",
-                "needed_mb" to -1, "free_mb" to -1))
-            return
-        }
+        var background = false
+        var requestId = ""
+        var translate = false
 
-// If the requested whisper size is not installed, use the smallest installed
-// audio model (fast) — otherwise every default request would hit 503.
-        val installedAudio = (downloader.allAssets() + downloader.orphanAssets())
-            .filter { it.kind == "audio" && downloader.isReady(it.id) }
-        val effectiveModel = when {
-            qwenRequested -> model
-            downloader.isReady(modelAsset) -> modelAsset
-            installedAudio.isNotEmpty() -> installedAudio.first().id
-            else -> modelAsset
-        }
-        if (effectiveModel != modelAsset) {
-            android.util.Log.i("ApiServer", "audio: $requestedModel not installed, using $effectiveModel")
-        }
+        /** txt | md | srt | vtt | json | both */
+        val format: String get() = outputFormat.ifBlank { responseFormat }
+            .takeIf { it in setOf("txt", "md", "srt", "vtt", "both") } ?: "json"
+    }
 
-switchTo("audio", effectiveModel) // 503 loading while switching image→audio
-        requireModelReady(effectiveModel)
-
-        val tempDir = downloader.modelsDir()
-        val pcmFloats = AudioDecoder.decodeToPcmFloats(bytes, tempDir)
-        val modelFile = downloader.getModelFile(effectiveModel)
-            ?: throw ModelWillNotLoadError("$effectiveModel model file missing", -1, -1)
-
-// Auto-split long recordings (e.g. 45 min): whisper.cpp on mobile
-// handles short segments; 30 s chunks are safe for RAM and time.
-        val chunkSize = 30 * 16000
-        val chunks = if (autoSplit || pcmFloats.size > chunkSize) {
-            (0 until pcmFloats.size step chunkSize).map { i ->
-                pcmFloats.copyOfRange(i, (i + chunkSize).coerceAtMost(pcmFloats.size))
-            }.filter { it.isNotEmpty() }
-        } else {
-            listOf(pcmFloats)
-        }
-
-        val effectiveFormat = when (val raw = outputFormat.ifBlank { responseFormat }) {
-            "txt", "md", "srt", "vtt", "json", "both" -> raw
-            "verbose_json" -> "json"
-            else -> "json"
-        }
-        val wantSubs = effectiveFormat in setOf("srt", "vtt", "both") || responseFormat == "verbose_json"
-
-        // Qwen3-ASR runs through the bundled llama.cpp-omni mtmd audio
-        // projector instead of whisper.cpp.
-        val modelFolder = downloader.modelDir(effectiveModel)
-        if (MiniCpmEngine.findModelFiles(modelFolder) != null) {
-            val ctx = appContext
-            if (ctx == null) {
-                call.respond(HttpStatusCode.InternalServerError, jsonOf("error" to "no app context"))
-                return
-            }
-            val seconds = pcmFloats.size / 16000.0
-            if (seconds > 900.0) {
-                call.respond(HttpStatusCode.BadRequest, jsonOf(
-                    "error" to "qwen3-asr handles up to 15 minutes per request",
-                    "duration" to seconds,
-                    "detail" to "split the recording or use a whisper model for longer audio"))
-                return
-            }
-            val dir = File(downloader.modelsDir(), effectiveModel)
-            run {
-                val result = withContext(Dispatchers.Default) { MiniCpmEngine.transcribe(ctx, dir, pcmFloats) }
-                if (!result.ok) {
-                    call.respond(HttpStatusCode.ServiceUnavailable, jsonOf(
-                        "error" to "qwen3-asr failed",
-                        "detail" to result.error.takeLast(1500),
-                        "model" to effectiveModel))
-                    return
-                }
-                val text = result.text.trim()
-                val cue = Triple(0.0, seconds, text)
-                when (effectiveFormat) {
-                    "both" -> {
-                        val txtMeta = storeText(text, "", ".txt")
-                        val srtMeta = storeText(buildSrt(listOf(cue)), "", ".srt")
-                        call.respond(jsonOf(
-                            "text" to text,
-                            "outputs" to listOfNotNull(txtMeta, srtMeta),
-                            "language" to language,
-                            "model" to effectiveModel,
-                            "requested_model" to requestedModel,
-                            "engine" to "qwen3-asr",
-                            "duration" to seconds,
-                            "auto_split" to false,
-                            "chunks" to 1,
-                            "segments" to listOf(mapOf("start" to 0.0, "end" to seconds, "text" to text)),
-                            "warnings" to emptyList<String>(),
-                        ))
+    private suspend fun handleAudio(call: io.ktor.server.application.ApplicationCall, translation: Boolean) {
+        val cache = appContext?.cacheDir ?: downloader.modelsDir()
+        val req = AudioRequest(File(cache, "upload-${UUID.randomUUID()}.audio"))
+        req.translate = translation
+        var handedOver = false
+        try {
+            call.receiveMultipart().forEachPart { part ->
+                when (part) {
+                    is PartData.FileItem -> if (part.name == "audio" || part.name == "file") {
+                        req.filename = part.originalFileName ?: "audio"
+                        withContext(Dispatchers.IO) {
+                            part.streamProvider().use { input -> req.file.outputStream().use { input.copyTo(it) } }
+                        }
                     }
-                    "txt", "md" -> call.respondText(
-                        text, contentType = ContentType.parse("text/plain; charset=utf-8"))
-                    "srt" -> call.respondText(
-                        buildSrt(listOf(cue)), contentType = ContentType.parse("text/plain; charset=utf-8"))
-                    "vtt" -> call.respondText(
-                        buildVtt(listOf(cue)), contentType = ContentType.parse("text/plain; charset=utf-8"))
-                    else -> call.respond(jsonOf(
+                    is PartData.FormItem -> {
+                        val on = part.value.lowercase() in setOf("true", "1", "yes", "on")
+                        when (part.name) {
+                            "model" -> req.model = part.value
+                            "engine" -> req.engine = part.value
+                            "language" -> req.language = part.value
+                            "response_format" -> req.responseFormat = part.value.lowercase()
+                            "output_format" -> req.outputFormat = part.value.lowercase()
+                            "delete_source" -> req.deleteSource = on
+                            "background" -> req.background = on
+                            "request_id" -> req.requestId = part.value.filter { it.isLetterOrDigit() || it in "-_" }.take(64)
+                        }
+                    }
+                    else -> {}
+                }
+                part.dispose()
+            }
+            if (req.file.length() == 0L) {
+                call.respond(HttpStatusCode.BadRequest, jsonOf("error" to "empty audio file"))
+                return
+            }
+            val ext = req.filename.substringAfterLast('.', "").lowercase()
+            if (ext.isNotEmpty() && ext !in ALLOWED_AUDIO_EXT) {
+                call.respond(HttpStatusCode.UnsupportedMediaType, jsonOf("error" to "unsupported extension .$ext"))
+                return
+            }
+            // No on-device runtime: say so instead of answering with another engine's transcript.
+            if (WhisperModelAlias.toAsset(req.model).lowercase().startsWith("nemotron")) {
+                call.respond(HttpStatusCode.ServiceUnavailable, jsonOf(
+                    "error" to "${req.model} is not available on device",
+                    "reason" to "the FastConformer-RNNT runtime is not built into the app yet; " +
+                        "use whisper-* on Android, or the PC server for Nemotron",
+                    "needed_mb" to -1, "free_mb" to -1))
+                return
+            }
+            if (req.language.isBlank()) req.language = defaultLanguage()
+            // Fail now, not after the upload was accepted.
+            val model = audioModel(req)
+            requireModelReady(model)
+            if (translation) cannotTranslate(model)?.let {
+                call.respond(HttpStatusCode.BadRequest, jsonOf("error" to it, "detail" to it))
+                return
+            }
+
+            val id = req.requestId.takeIf { it.isNotEmpty() && AudioJobs[it] == null }
+                ?: ("asr-" + UUID.randomUUID().toString().replace("-", "").take(12))
+            val job = AudioJob(id, req.filename)
+            AudioJobs.add(job)
+            jobStore?.start(id, "transcribe", 100)
+            if (req.background) {
+                handedOver = true
+                AudioJobs.scope.launch { runCatching { runAudioJob(req, model, job) } }
+                call.respond(HttpStatusCode.Accepted, jsonOf(
+                    "id" to id, "request_id" to id, "state" to job.state, "model" to model, "job_url" to "/v1/jobs/$id"))
+                return
+            }
+            handedOver = true
+            runAudioJob(req, model, job)
+            respondTranscript(call, req, job)
+        } finally {
+            if (!handedOver) req.file.delete()
+        }
+    }
+
+    /** Only Whisper translates; the others would return the original text as if it were a translation. */
+    private fun cannotTranslate(model: String): String? {
+        val dir = downloader.modelDir(model)
+        return when {
+            MiniCpmEngine.findModelFiles(dir) != null -> "Qwen3-ASR cannot translate. Choose a Whisper model."
+            SherpaAsrEngine.files(dir) != null -> "Parakeet cannot translate. Choose a Whisper model."
+            else -> null
+        }
+    }
+
+    /** The model that will really do the work: the requested one, or an installed one instead of a missing Whisper. */
+    private fun audioModel(req: AudioRequest): String {
+        if (req.engine.lowercase() in setOf("qwen3-asr", "qwen") || req.model.lowercase().startsWith("qwen3-asr")) return req.model
+        val asset = WhisperModelAlias.toAsset(req.model)
+        if (downloader.isReady(asset)) return asset
+        val other = (downloader.allAssets() + downloader.orphanAssets()).firstOrNull { it.kind == "audio" && downloader.isReady(it.id) }
+        if (other != null) android.util.Log.i("ApiServer", "audio: ${req.model} not installed, using ${other.id}")
+        return other?.id ?: asset
+    }
+
+    /** Runs to the end and records the result in [job]; a failure is recorded and thrown. */
+    private suspend fun runAudioJob(req: AudioRequest, model: String, job: AudioJob) {
+        val ctx = appContext ?: throw ModelWillNotLoadError("no app context", -1, -1)
+        // The name of the recording, so the transcript can be found among the others.
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(java.util.Date())
+        val base = "$stamp-" + File(req.filename).nameWithoutExtension.trim().replace(Regex("\\s+"), "_").take(70)
+        val partial = File(OutputStore.kindDir(ctx, "text"), OutputStore.safeBase("$base-partial") + ".txt")
+        manager.beginRequest()
+        try {
+            KeepAwake.during {
+                AudioJobs.mutex.withLock {
+                    if (job.cancel) throw TranscriptStopped()
+                    Leftovers.started(ctx, partial.name)
+                    job.state = "running"
+                    job.message = "reading the recording"
+                    val samples = withContext(Dispatchers.IO) { AudioDecoder.decodeFileToPcmFloats(req.file) }
+                    if (samples.isEmpty()) {
+                        throw IllegalArgumentException("the sound cannot be read: ${AudioDecoder.lastError}")
+                    }
+                    withContext(heavyDispatcher) { switchTo("audio", model) }
+                    val weights = downloader.getModelFile(model)
+                        ?: throw ModelWillNotLoadError("$model model file missing", -1, -1)
+                    val started = System.currentTimeMillis()
+                    var parts = 0
+                    val cues = withContext(Dispatchers.IO) {
+                        LongTranscriber.run(ctx, downloader.modelDir(model), weights, samples, req.language, req.translate,
+                            cancelled = { job.cancel }) { done, total, soFar ->
+                            parts = total
+                            job.text = LongTranscriber.text(soFar)
+                            job.percent = if (total == 0) 0 else done * 100 / total
+                            job.message = "part $done of $total"
+                            // On disk after every part: if Android ends the app, the text so far is not lost.
+                            if (job.text.isNotEmpty()) partial.writeText(job.text)
+                            jobStore?.update(job.id, done = job.percent.toLong(), total = 100, message = job.message)
+                        }
+                    }
+                    val text = LongTranscriber.text(cues)
+                    job.text = text
+                    val seconds = samples.size / 16000.0
+                    val elapsed = (System.currentTimeMillis() - started) / 1000.0
+                    val outputs = if (text.isEmpty()) emptyList() else AudioOutputResolver.files(req.format).map { ext ->
+                        OutputStore.storeNamed(ctx, "text", base, ".$ext", transcriptAs(ext, text, cues).toByteArray(),
+                            mapOf("source" to req.filename, "model" to model, "elapsed" to elapsed))
+                    }
+                    job.outputs = outputs
+                    job.result = linkedMapOf(
                         "text" to text,
-                        "outputs" to outputList(storeText(text, "")),
-                        "language" to language,
-                        "model" to effectiveModel,
-                        "requested_model" to requestedModel,
-                        "engine" to "qwen3-asr",
+                        "outputs" to outputs,
+                        "language" to req.language,
+                        "model" to model,
+                        "requested_model" to req.model,
+                        "engine" to (downloader.findAsset(model)?.engine ?: "whisper.cpp"),
                         "duration" to seconds,
-                        "auto_split" to false,
-                        "chunks" to 1,
-                        "segments" to emptyList<Map<String, Any>>(),
+                        "elapsed" to elapsed,
+                        "auto_split" to (parts > 1),
+                        "chunks" to parts,
+                        "segments" to if (req.format == "both" || req.responseFormat == "verbose_json") cues.map {
+                            mapOf("start" to it.first, "end" to it.second, "text" to it.third)
+                        } else emptyList<Map<String, Any>>(),
                         "deleted_source" to false,
-                        "delete_requested" to deleteSource,
+                        "delete_requested" to req.deleteSource,
                         "warnings" to emptyList<String>(),
-                    ))
+                    )
+                    partial.delete()
+                    job.percent = 100
+                    finishAudioJob(job, "done")
+                    ConsoleLogger.log(ConsoleLogger.Level.SUCCESS, "transcribe",
+                        "${seconds.toInt()} s of sound in ${elapsed.toInt()} s with $model")
                 }
             }
-            return
-        }
-
-        val texts = mutableListOf<String>()
-        val cues = mutableListOf<Triple<Double, Double, String>>()
-        var chunkOffset = 0.0
-        val sherpa = SherpaAsrEngine.files(modelFolder) != null
-        for ((idx, chunk) in chunks.withIndex()) {
-            android.util.Log.i("ApiServer", "transcribing chunk ${idx + 1}/${chunks.size} (${chunk.size / 16000}s)")
-            if (sherpa) {
-                val found = try {
-                    withContext(heavyDispatcher) { SherpaAsrEngine.transcribe(modelFolder, chunk, chunkOffset) }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    throw ModelWillNotLoadError("transcription failed: ${e.message}", -1, -1)
-                }
-                cues.addAll(found)
-                texts.add(found.joinToString(" ") { it.third })
-            } else if (wantSubs) {
-                val raw = WhisperLib.transcribeSegments(
-                    modelFile = modelFile,
-                    samples = chunk,
-                    language = language.ifEmpty { defaultLanguage() },
-                    translate = translation,
-                    offsetSeconds = chunkOffset,
-                )
-                if (raw.startsWith("[error]") || raw.startsWith("[stub]")) {
-                    throw ModelWillNotLoadError(
-                        "segment transcription failed: ${raw.take(200)}", -1, -1)
-                }
-                for (line in raw.lineSequence()) {
-                    val parts = line.split('\t')
-                    if (parts.size >= 3) {
-                        val a = parts[0].toDoubleOrNull() ?: continue
-                        val b = parts[1].toDoubleOrNull() ?: continue
-                        val t = parts.drop(2).joinToString("\t").trim()
-                        if (t.isNotEmpty()) cues.add(Triple(a, b, t))
-                    }
-                }
-                texts.add(cues.filter { it.first >= chunkOffset }
-                    .joinToString(" ") { it.third })
-            } else {
-                val t = WhisperLib.transcribe(
-                    modelFile = modelFile,
-                    samples = chunk,
-                    language = language.ifEmpty { defaultLanguage() },
-                    translate = translation,
-                )
-                if (t.startsWith("[error]") || t.startsWith("[stub]")) {
-                    throw ModelWillNotLoadError(
-                        "transcription failed: ${t.take(200)}", -1, -1)
-                }
-                texts.add(t)
+        } catch (e: Throwable) {
+            if (partial.isFile) {
+                OutputStore.publish(ctx, partial)
+                job.outputs = listOf(mapOf("name" to partial.name, "kind" to "text", "size" to partial.length(),
+                    "path" to "text/${partial.name}", "url" to "/v1/outputs/text/${partial.name}"))
             }
-            chunkOffset += chunk.size / 16000.0
-        }
-        val text = texts.joinToString(" ").trim().replace(Regex(" +"), " ")
-
-        if (effectiveFormat == "both") {
-            val srt = buildSrt(cues)
-            val txtMeta = storeText(text, "", ".txt")
-            val srtMeta = storeText(srt, "", ".srt")
-            call.respond(
-                jsonOf(
-                    "text" to text,
-                    "outputs" to listOfNotNull(txtMeta, srtMeta),
-                    "language" to language,
-                    "model" to effectiveModel,
-                    "requested_model" to requestedModel,
-                    "duration" to (pcmFloats.size / 16000.0),
-                    "auto_split" to (chunks.size > 1),
-                    "chunks" to chunks.size,
-                    "segments" to cues.map {
-                        mapOf("start" to it.first, "end" to it.second, "text" to it.third)
-                    },
-                    "deleted_source" to false,
-                    "delete_requested" to deleteSource,
-                    "warnings" to emptyList<String>(),
-                )
-            )
-            return
-        }
-        if (effectiveFormat in setOf("txt", "md", "srt", "vtt")) {
-            val body = when (effectiveFormat) {
-                "srt" -> buildSrt(cues)
-                "vtt" -> buildVtt(cues)
-                else -> text
+            if (e is TranscriptStopped) finishAudioJob(job, "cancelled")
+            else {
+                finishAudioJob(job, "error", (e as? ModelWillNotLoadError)?.reason ?: e.message ?: e.javaClass.simpleName)
+                ConsoleLogger.log(ConsoleLogger.Level.ERROR, "transcribe", "$model: ${job.error.take(400)}")
             }
-            val ext = ".$effectiveFormat"
-            val meta = storeText(body, "", ext)
-            meta?.get("path")?.let { call.response.headers.append("X-Output-Path", it.toString()) }
-            call.response.headers.append("X-Deleted-Source", "false")
-            call.response.headers.append("X-Delete-Requested", deleteSource.toString())
-            call.respondText(
-                body,
-                contentType = ContentType.parse("text/plain; charset=utf-8"),
-                status = HttpStatusCode.OK,
-            )
-            return
+            if (e is IllegalStateException && e !is kotlinx.coroutines.CancellationException) {
+                throw ModelWillNotLoadError("transcription failed: ${e.message}", -1, -1)
+            }
+            throw e
+        } finally {
+            Leftovers.ended(ctx, partial.name)
+            manager.endRequest()
+            lastHeavyUse = System.currentTimeMillis()
+            req.file.delete()
         }
+    }
 
-        call.respond(
-            jsonOf(
-                "text" to text,
-                "outputs" to outputList(storeText(text, "")),
-                "language" to language,
-                "model" to effectiveModel,
-                "requested_model" to requestedModel,
-                "duration" to (pcmFloats.size / 16000.0),
-                "auto_split" to (chunks.size > 1),
-                "chunks" to chunks.size,
-                "segments" to if (responseFormat == "verbose_json") cues.map {
-                    mapOf("start" to it.first, "end" to it.second, "text" to it.third)
-                } else emptyList<Map<String, Any>>(),
-                "deleted_source" to false,
-                "delete_requested" to deleteSource,
-                "warnings" to emptyList<String>(),
-            )
-        )
+    private fun finishAudioJob(job: AudioJob, state: String, error: String = "") {
+        job.error = error
+        job.finished = System.currentTimeMillis()
+        job.state = state
+        jobStore?.finish(job.id, state, error)
+    }
+
+    private fun transcriptAs(ext: String, text: String, cues: List<Cue>): String = when (ext) {
+        "srt" -> buildSrt(cues)
+        "vtt" -> buildVtt(cues)
+        else -> text
+    }
+
+    private suspend fun respondTranscript(call: io.ktor.server.application.ApplicationCall, req: AudioRequest, job: AudioJob) {
+        if (req.format == "both" || req.format == "json") return call.respond(anyToJson(job.result))
+        job.outputs.firstOrNull()?.let { output ->
+            // Header values are ASCII only; a name with an accent would fail the whole answer.
+            val path = java.net.URLEncoder.encode(output["path"].toString(), "UTF-8").replace("%2F", "/")
+            call.response.headers.append("X-Output-Path", path)
+        }
+        call.response.headers.append("X-Deleted-Source", "false")
+        call.response.headers.append("X-Delete-Requested", req.deleteSource.toString())
+        val body = job.outputs.firstOrNull()?.get("path")?.let { path ->
+            appContext?.let { File(OutputStore.root(it), path.toString()).readText() }
+        }.orEmpty()
+        call.respondText(body, contentType = ContentType.parse("text/plain; charset=utf-8"))
     }
 
 /** Switch the resident model; release engines when leaving their kind. */
@@ -4949,7 +4919,7 @@ switchTo("audio", effectiveModel) // 503 loading while switching image→audio
 
     companion object {
         val ALLOWED_AUDIO_EXT = setOf(
-            "wav", "mp3", "m4a", "ogg", "flac", "webm", "mp4", "mov", "avi", "mkv",
+            "wav", "mp3", "m4a", "ogg", "oga", "opus", "aac", "amr", "3gp", "flac", "webm", "mp4", "mov", "avi", "mkv",
         )
 
         fun parseSize(size: String): Pair<Int, Int>? {
